@@ -12,6 +12,7 @@ const ui = {
   alvo: null, // {x, z} em cm, só na cinemática inversa
 };
 let telem = null;
+let modoSerial = false; // TESTE: servidor rodando com --serial (Arduino direto pela USB)
 
 // ------------------------------------------------------------------------------------ utilidades
 async function enviar(cmd) {
@@ -84,7 +85,9 @@ $("btn-estop").addEventListener("click", async () => {
 function atualizarTravas() {
   const manual = ui.modo === "MANUAL" && !ui.estop;
   $("trava-braco").hidden = manual;
-  $("trava-conducao").hidden = manual;
+  $("trava-conducao").hidden = manual || modoSerial; // no teste serial a trava cobre só os sliders
+  $("trava-serial").hidden = manual;
+  if (!manual && modoSerial) zerarSliders();
 }
 
 // --------------------------------------------------------------------------------- cronômetro
@@ -316,6 +319,7 @@ function receberTelemetria(d) {
   $("selo-servidor").classList.add("on");
   $("selo-mqtt").classList.toggle("on", !!d.mqtt);
   $("selo-simulado").hidden = !d.simulado;
+  if (d.serial && !modoSerial) iniciarSerial();
   document.querySelectorAll("[data-modo]").forEach((b) => b.classList.toggle("ativo", b.dataset.modo === d.modo));
   const estop = $("btn-estop");
   estop.classList.toggle("ativo", d.estop);
@@ -657,6 +661,7 @@ function atualizarPad() {
 
 // enquanto houver tecla apertada, reenvia a 10 Hz (o robô para sozinho se o comando sumir)
 setInterval(() => {
+  if (modoSerial) return; // no teste serial o pad fica escondido
   if (ui.modo !== "MANUAL" || ui.estop) {
     teclas.clear();
     atualizarPad();
@@ -686,7 +691,7 @@ window.addEventListener("keydown", (ev) => {
   const dir = MAPA_TECLAS[ev.key.toLowerCase()];
   if (!dir) return;
   ev.preventDefault();
-  if (ui.modo !== "MANUAL" || ui.estop) return;
+  if (modoSerial || ui.modo !== "MANUAL" || ui.estop) return;
   teclas.add(dir);
   atualizarPad();
 });
@@ -712,3 +717,111 @@ $("rng-vmax").addEventListener("input", (e) => {
   atualizarPad();
 });
 atualizarPad();
+
+// ------------------------------------------------------------- TESTE: Arduino direto pela USB
+// Só ativo com servidor.py --serial. Sliders por roda mandam "M <esq> <dir>" (potência -255..255),
+// reenviados a cada 200 ms enquanto algum for diferente de 0 (o Arduino para sozinho após 2 s sem
+// comando). Encoders e log serial vêm de GET /api/serial a cada 200 ms.
+const enviarSerial = (cmd) =>
+  fetch("/api/serial", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cmd) })
+    .then((r) => r.json())
+    .catch(() => ({ ok: false, erro: "sem resposta do servidor" }));
+
+const potencias = () => ({ esq: Number($("rng-esq").value), dir: Number($("rng-dir").value) });
+let ultimaPot = { esq: 0, dir: 0 };
+
+function mostrarPotencias() {
+  const p = potencias();
+  $("l-esq").textContent = p.esq;
+  $("l-dir").textContent = p.dir;
+}
+
+async function enviarPotencias() {
+  if (ui.modo !== "MANUAL" || ui.estop) return;
+  const p = potencias();
+  if (!p.esq && !p.dir && !ultimaPot.esq && !ultimaPot.dir) return;
+  ultimaPot = p;
+  const r = await enviarSerial({ acao: "motores", ...p });
+  if (!r.ok && r.erro) aviso(`Serial: ${r.erro}`);
+}
+
+function zerarSliders() {
+  const tinha = Number($("rng-esq").value) || Number($("rng-dir").value);
+  $("rng-esq").value = 0;
+  $("rng-dir").value = 0;
+  ultimaPot = { esq: 0, dir: 0 };
+  mostrarPotencias();
+  return tinha;
+}
+
+for (const id of ["rng-esq", "rng-dir"]) {
+  $(id).addEventListener("input", (e) => {
+    if ($("chk-juntas").checked) $(id === "rng-esq" ? "rng-dir" : "rng-esq").value = e.target.value;
+    mostrarPotencias();
+    enviarPotencias();
+  });
+}
+$("btn-serial-parar").addEventListener("click", () => {
+  zerarSliders();
+  enviarSerial({ acao: "parar" });
+});
+$("btn-serial-zerar").addEventListener("click", () => enviarSerial({ acao: "zerar" }));
+$("chk-ocultar-e").addEventListener("change", desenharLog);
+
+const logSerial = [];
+let ultimoN = 0;
+function desenharLog() {
+  const el = $("log-serial");
+  const noFim = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+  const ocultarE = $("chk-ocultar-e").checked;
+  el.textContent = "";
+  for (const l of logSerial) {
+    if (ocultarE && l.dir === "RX" && l.texto.startsWith("E ")) continue;
+    const linha = document.createElement("span");
+    linha.className = l.dir === "TX" ? "tx" : l.dir === "RX" ? "rx" : "sis";
+    const hora = new Date(l.t * 1000).toLocaleTimeString("pt-BR", { hour12: false }) + "." + String(Math.floor((l.t % 1) * 1000)).padStart(3, "0");
+    linha.textContent = `${hora} ${l.dir.padEnd(2)} ${l.texto}\n`;
+    el.append(linha);
+  }
+  if (noFim) el.scrollTop = el.scrollHeight;
+}
+
+async function lerSerial() {
+  let d;
+  try {
+    d = await (await fetch(`/api/serial?desde=${ultimoN}`)).json();
+  } catch {
+    return;
+  }
+  const selo = $("selo-serial");
+  selo.classList.toggle("on", d.conectado);
+  $("l-serial-status").textContent = d.conectado ? `conectado · ${d.porta}` : `desconectado · ${d.porta}${d.erro ? " · " + d.erro : ""}`;
+  $("l-serial-status").classList.toggle("selo-erro", !d.conectado);
+  const e = d.encoders;
+  $("e-cont-esq").textContent = e ? e.cont_esq : "—";
+  $("e-cont-dir").textContent = e ? e.cont_dir : "—";
+  $("e-vel-esq").textContent = e ? e.vel_esq : "—";
+  $("e-vel-dir").textContent = e ? e.vel_dir : "—";
+  if (d.log.length) {
+    // o servidor guarda 200 linhas; se ele reiniciou, a numeração recomeça
+    if (d.log[0].n <= ultimoN) logSerial.length = 0;
+    logSerial.push(...d.log);
+    logSerial.splice(0, Math.max(0, logSerial.length - 200));
+    ultimoN = d.log[d.log.length - 1].n;
+    desenharLog();
+  }
+}
+
+function iniciarSerial() {
+  modoSerial = true;
+  teclas.clear();
+  atualizarPad();
+  $("painel-pad").hidden = true;
+  $("painel-serial").hidden = false;
+  $("selo-serial").hidden = false;
+  mostrarPotencias();
+  atualizarTravas();
+  setInterval(enviarPotencias, 200);
+  setInterval(lerSerial, 200);
+  lerSerial();
+}

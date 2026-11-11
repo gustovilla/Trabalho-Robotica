@@ -48,6 +48,9 @@ ap.add_argument("--xadrez", default="5x8", help="cantos internos do tabuleiro de
 ap.add_argument("--foto-remota", action="append", default=[], metavar="ID=URL",
                 help="tirar a foto desse vídeo pela câmera de origem, em resolução máxima "
                      "(ex.: 0=http://192.168.1.159:8090/foto, servido pelo pi/camera_pi.py)")
+ap.add_argument("--serial", metavar="PORTA",
+                help="TESTE: Arduino direto pela USB deste PC (ex.: /dev/ttyUSB0); troca o pad por sliders por roda")
+ap.add_argument("--baud", type=int, default=115200, help="velocidade da serial do --serial")
 args = ap.parse_args()
 
 
@@ -235,6 +238,35 @@ class Simulador(threading.Thread):
 simulador = Simulador()
 simulador.start()
 
+# ------------------------------------------------------------- TESTE: Arduino direto pela USB
+ponte = None
+if args.serial:
+    from ponte_serial import PonteSerial
+
+    ponte = PonteSerial(args.serial, args.baud)
+    ponte.start()
+
+
+def comando_serial(c):
+    if ponte is None:
+        return {"ok": False, "erro": "servidor sem --serial"}
+    acao = c.get("acao")
+    if acao == "parar":
+        return {"ok": ponte.parar()}
+    if acao == "zerar":
+        return {"ok": ponte.zerar()}
+    if acao == "motores":
+        with simulador.trava:
+            liberado = simulador.modo == "MANUAL" and not simulador.estop
+        if not liberado:
+            ponte.parar()
+            return {"ok": False, "erro": "motores só no modo Manual e sem parada de emergência"}
+        try:
+            return {"ok": ponte.motores(c.get("esq", 0), c.get("dir", 0))}
+        except (TypeError, ValueError):
+            return {"ok": False, "erro": "esq/dir inválidos"}
+    return {"ok": False, "erro": "ação desconhecida"}
+
 # ------------------------------------------------------------------------------------------- MQTT
 mqtt_cliente = None
 if args.mqtt:
@@ -254,6 +286,9 @@ def tratar_comando(c):
     if c.get("tipo") not in ("estop", "modo", "conducao", "braco"):
         return {"ok": False, "erro": "tipo desconhecido"}
     simulador.comando(c)
+    if ponte is not None and ((c["tipo"] == "estop" and c.get("ativo", True))
+                              or (c["tipo"] == "modo" and c.get("modo") != "MANUAL")):
+        ponte.parar()
     publicado = False
     if mqtt_cliente is not None and mqtt_cliente.is_connected():
         qos = 1 if c["tipo"] in ("estop", "modo") else 0  # comandos de estado não podem se perder
@@ -359,6 +394,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.enviar_json(contar_fotos())
         if caminho == "/api/telemetria":
             return self.stream_telemetria()
+        if caminho == "/api/serial":
+            if ponte is None:
+                return self.send_error(404)
+            from urllib.parse import parse_qs, urlparse
+            desde = parse_qs(urlparse(self.path).query).get("desde", ["0"])[0]
+            return self.enviar_json(ponte.info(int(desde) if desde.isdigit() else 0))
         if caminho.startswith("/video/") and caminho.endswith(".mjpg"):
             fonte = fontes.get(caminho[len("/video/"):-len(".mjpg")])
             return self.stream_video(fonte) if fonte else self.send_error(404)
@@ -375,12 +416,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(corpo)
 
     def do_POST(self):
-        if self.path not in ("/api/comando", "/api/foto"):
+        if self.path not in ("/api/comando", "/api/foto", "/api/serial"):
             return self.send_error(404)
         try:
             c = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         except (ValueError, TypeError):
             return self.enviar_json({"ok": False, "erro": "JSON inválido"}, 400)
+        if self.path == "/api/serial":
+            return self.enviar_json(comando_serial(c))
         self.enviar_json(tratar_comando(c) if self.path == "/api/comando" else tirar_foto(c))
 
     def stream_video(self, fonte):
@@ -412,6 +455,7 @@ class Handler(BaseHTTPRequestHandler):
                     d = dict(simulador.dados)
                 d["videos"] = [f.info() for f in fontes.values()]
                 d["mqtt"] = bool(mqtt_cliente and mqtt_cliente.is_connected())
+                d["serial"] = ponte is not None
                 self.wfile.write(f"data: {json.dumps(d, ensure_ascii=False)}\n\n".encode())
                 self.wfile.flush()
                 time.sleep(0.1)
@@ -423,7 +467,8 @@ if __name__ == "__main__":
     servidor = ThreadingHTTPServer(("127.0.0.1", args.porta), Handler)
     servidor.daemon_threads = True
     print(f"Interface em http://localhost:{args.porta}  |  vídeos: "
-          + ", ".join(f"{f.nome} <- {f.fonte}" for f in fontes.values()))
+          + ", ".join(f"{f.nome} <- {f.fonte}" for f in fontes.values())
+          + (f"  |  TESTE serial: {args.serial}" if ponte else ""))
     try:
         servidor.serve_forever()
     except KeyboardInterrupt:
