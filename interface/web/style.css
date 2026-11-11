@@ -112,6 +112,20 @@ figcaption { color: var(--texto-2); font-size: 12px; margin-bottom: 4px; }
 .video .info { bottom: 8px; font-family: var(--mono); color: var(--texto-2); }
 .video .info.off { color: var(--perigo); }
 .video.ampliado { grid-column: 1 / -1; cursor: zoom-out; }
+.video .foto {
+  position: absolute; top: 6px; right: 6px; padding: 4px 10px;
+  background: rgba(0, 0, 0, .6); border-color: transparent; font-size: 16px;
+}
+.video .foto:hover { background: var(--destaque); }
+.video.flash::after { content: ""; position: absolute; inset: 0; background: #fff; animation: flash .25s ease-out forwards; }
+@keyframes flash { to { opacity: 0; } }
+.fotos {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 8px;
+  color: var(--texto-2); font-size: 12px;
+}
+.fotos input[type=text] {
+  background: var(--painel-2); border: 1px solid var(--borda); border-radius: 6px; padding: 4px 8px; width: 170px;
+}
 
 /* ------------------------------------------------------------------ telemetria */
 .estado { font: 600 12px var(--mono); padding: 3px 10px; border-radius: 99px; background: var(--painel-2); border: 1px solid var(--borda); }

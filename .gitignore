@@ -1,6 +1,5 @@
 # ---------------------------------------------------------------- credenciais e dados locais
 # IP e senha do Raspberry Pi: nunca versionar
-ip raspberry.txt
 *senha*
 *password*
 *.env
