@@ -34,6 +34,8 @@ import cv2 as cv
 import numpy as np
 
 PASTA_WEB = Path(__file__).parent / "web"
+PASTA_FOTOS = Path(__file__).parent.parent / "fotos"
+CATEGORIAS_FOTO = ("calibracao", "artefatos")
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--porta", type=int, default=8080)
@@ -42,6 +44,10 @@ ap.add_argument("--video", action="append", metavar="NOME=FONTE",
 ap.add_argument("--mqtt", metavar="HOST", help="publicar os comandos no broker MQTT deste host")
 ap.add_argument("--robo", default="rover01", help="prefixo dos tópicos MQTT")
 ap.add_argument("--qualidade", type=int, default=75, help="qualidade JPEG do vídeo no navegador")
+ap.add_argument("--xadrez", default="5x8", help="cantos internos do tabuleiro de calibração (colunas x linhas)")
+ap.add_argument("--foto-remota", action="append", default=[], metavar="ID=URL",
+                help="tirar a foto desse vídeo pela câmera de origem, em resolução máxima "
+                     "(ex.: 0=http://192.168.1.159:8090/foto, servido pelo pi/camera_pi.py)")
 args = ap.parse_args()
 
 
@@ -53,6 +59,7 @@ class FonteVideo(threading.Thread):
         super().__init__(daemon=True)
         self.id_fonte, self.nome, self.fonte = ident, nome, fonte
         self.jpeg = None
+        self.frame = None  # quadro original, sem a compressão JPEG do navegador (usado nas fotos)
         self.quadro_n = 0
         self.status = "conectando"
         self.fps = 0.0
@@ -69,6 +76,7 @@ class FonteVideo(threading.Thread):
             return
         with self.novo:
             self.jpeg = buf.tobytes()
+            self.frame = frame
             self.quadro_n += 1
             self.novo.notify_all()
 
@@ -256,6 +264,77 @@ def tratar_comando(c):
     return {"ok": True, "mqtt": publicado}
 
 
+# ------------------------------------------------------------------------------------------ fotos
+XADREZ = tuple(int(v) for v in args.xadrez.lower().split("x"))
+FOTO_REMOTA = dict(item.split("=", 1) for item in args.foto_remota)  # id do vídeo -> URL da foto
+
+
+def contar_fotos():
+    return {c: sum(1 for f in (PASTA_FOTOS / c).glob("*") if f.suffix in (".png", ".jpg")) for c in CATEGORIAS_FOTO}
+
+
+def buscar_foto_remota(url):
+    """Pede a foto em resolução máxima à câmera de origem (ex.: camera_pi.py no Raspberry)."""
+    from urllib.request import urlopen
+    with urlopen(url, timeout=30) as r:
+        dados = r.read()
+        extensao = ".png" if "png" in r.headers.get("Content-Type", "") else ".jpg"
+    frame = cv.imdecode(np.frombuffer(dados, np.uint8), cv.IMREAD_COLOR)
+    if frame is None:
+        raise ValueError("a câmera devolveu uma imagem inválida")
+    return frame, dados, extensao
+
+
+def tirar_foto(c):
+    """Salva em PNG (sem perda) o quadro atual de uma fonte de vídeo, na pasta fotos/<categoria>/."""
+    fonte = fontes.get(str(c.get("video")))
+    categoria = c.get("categoria")
+    if fonte is None or categoria not in CATEGORIAS_FOTO:
+        return {"ok": False, "erro": "vídeo ou categoria inválidos"}
+    url = FOTO_REMOTA.get(fonte.id_fonte)
+    if url:
+        # foto na resolução original da câmera, guardada como a câmera mandou (sem recompressão)
+        try:
+            frame, dados, extensao = buscar_foto_remota(url)
+        except Exception as e:
+            return {"ok": False, "erro": f"câmera não entregou a foto ({e})"}
+    else:
+        # sem câmera remota: usa o quadro do vídeo, em PNG
+        with fonte.novo:
+            frame = None if fonte.frame is None else fonte.frame.copy()
+        if frame is None or not fonte.status.startswith("ao vivo"):
+            return {"ok": False, "erro": f"'{fonte.nome}' está sem sinal"}
+        ok, png = cv.imencode(".png", frame)
+        if not ok:
+            return {"ok": False, "erro": "falha ao codificar a imagem"}
+        dados, extensao = png.tobytes(), ".png"
+
+    # nome do arquivo: rótulo digitado (só letras, números, - e _) + data/hora
+    rotulo = "".join(ch for ch in str(c.get("nome") or categoria) if ch.isalnum() or ch in "-_")[:40] or categoria
+    pasta = PASTA_FOTOS / categoria
+    pasta.mkdir(parents=True, exist_ok=True)
+    agora = time.time()
+    arquivo = pasta / f"{rotulo}_{time.strftime('%Y%m%d_%H%M%S', time.localtime(agora))}_{int(agora * 1000) % 1000:03d}{extensao}"
+    # cv.imwrite falha em silêncio no Windows quando o caminho tem acento ("Robótica"); grava pelo Python
+    arquivo.write_bytes(dados)
+
+    resposta = {"ok": True, "arquivo": str(arquivo.relative_to(PASTA_FOTOS.parent)).replace("\\", "/"),
+                "resolucao": f"{frame.shape[1]}x{frame.shape[0]}", "total": contar_fotos()}
+    if categoria == "calibracao":
+        # confere na hora se o tabuleiro aparece inteiro, para refazer a foto se não aparecer
+        # (numa cópia reduzida: na resolução cheia a busca leva segundos e o arquivo salvo não muda)
+        cinza = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
+        if cinza.shape[1] > 1280:
+            cinza = cv.resize(cinza, None, fx=1280 / cinza.shape[1], fy=1280 / cinza.shape[1], interpolation=cv.INTER_AREA)
+        achou, _ = cv.findChessboardCorners(cinza, XADREZ, cv.CALIB_CB_ADAPTIVE_THRESH | cv.CALIB_CB_NORMALIZE_IMAGE
+                                            | cv.CALIB_CB_FAST_CHECK)
+        resposta["xadrez"] = bool(achou)
+        resposta["xadrez_padrao"] = f"{XADREZ[0]}x{XADREZ[1]}"
+    print(f"foto: {resposta['arquivo']}" + ("" if "xadrez" not in resposta else
+                                           f"  (xadrez {'encontrado' if resposta['xadrez'] else 'NÃO encontrado'})"))
+    return resposta
+
+
 # ------------------------------------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -276,6 +355,8 @@ class Handler(BaseHTTPRequestHandler):
         caminho = self.path.split("?")[0]
         if caminho == "/api/videos":
             return self.enviar_json([f.info() for f in fontes.values()])
+        if caminho == "/api/fotos":
+            return self.enviar_json(contar_fotos())
         if caminho == "/api/telemetria":
             return self.stream_telemetria()
         if caminho.startswith("/video/") and caminho.endswith(".mjpg"):
@@ -294,13 +375,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(corpo)
 
     def do_POST(self):
-        if self.path != "/api/comando":
+        if self.path not in ("/api/comando", "/api/foto"):
             return self.send_error(404)
         try:
             c = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         except (ValueError, TypeError):
             return self.enviar_json({"ok": False, "erro": "JSON inválido"}, 400)
-        self.enviar_json(tratar_comando(c))
+        self.enviar_json(tratar_comando(c) if self.path == "/api/comando" else tirar_foto(c))
 
     def stream_video(self, fonte):
         self.send_response(200)

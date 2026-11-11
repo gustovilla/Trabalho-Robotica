@@ -141,8 +141,13 @@ async function carregarVideos() {
     el.className = "video";
     el.dataset.id = v.id;
     el.innerHTML = `<img alt="${v.nome}" src="/video/${v.id}.mjpg?t=${Date.now()}">
-      <span class="rotulo"></span><span class="info">conectando…</span>`;
+      <span class="rotulo"></span><span class="info">conectando…</span>
+      <button class="foto" title="Salvar foto deste vídeo neste computador (tecla F)">📷</button>`;
     el.querySelector(".rotulo").textContent = v.nome;
+    el.querySelector(".foto").addEventListener("click", (ev) => {
+      ev.stopPropagation(); // não ampliar o vídeo
+      tirarFoto(v.id, el);
+    });
     el.addEventListener("click", () => el.classList.toggle("ampliado"));
     el.addEventListener("dblclick", () => el.requestFullscreen?.());
     grade.append(el);
@@ -164,6 +169,39 @@ function atualizarInfoVideos(lista) {
     info.classList.toggle("off", !vivo);
   }
 }
+// ------------------------------------------------------------------------------------- fotos
+function mostrarContagem(total) {
+  $("l-fotos").textContent = `salvas: ${total.calibracao} calibração · ${total.artefatos} artefatos`;
+}
+
+// várias fotos podem estar a caminho ao mesmo tempo: a câmera captura uma por vez (~1 s) e a
+// transferência (a parte lenta, pelo Wi-Fi do Pi) de uma acontece enquanto a próxima é capturada
+let fotosPendentes = 0;
+function mostrarPendentes(tile) {
+  tile.querySelector(".foto").textContent = fotosPendentes ? `⏳ ${fotosPendentes}` : "📷";
+}
+
+async function tirarFoto(id, tile) {
+  fotosPendentes++;
+  mostrarPendentes(tile);
+  tile.classList.remove("flash");
+  void tile.offsetWidth; // reinicia a animação
+  tile.classList.add("flash");
+  const r = await fetch("/api/foto", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ video: id, categoria: $("sel-foto-cat").value, nome: $("txt-foto-nome").value.trim() }),
+  }).then((x) => x.json()).catch(() => ({ ok: false, erro: "sem resposta do servidor" }));
+  fotosPendentes--;
+  mostrarPendentes(tile);
+  if (!r.ok) return aviso(`Foto não salva: ${r.erro}`);
+  mostrarContagem(r.total);
+  if (r.xadrez === false) aviso(`Salva, mas o xadrez ${r.xadrez_padrao} NÃO foi encontrado: refaça com o tabuleiro inteiro e nítido`);
+  else aviso(`Salva (${r.resolucao}): ${r.arquivo}${r.xadrez ? " · xadrez encontrado ✓" : ""}`);
+}
+
+fetch("/api/fotos").then((x) => x.json()).then(mostrarContagem).catch(() => {});
+
 $("sel-colunas").addEventListener("change", ajustarColunas);
 $("btn-videos").addEventListener("click", carregarVideos);
 carregarVideos();
@@ -634,6 +672,12 @@ setInterval(() => {
 const digitando = (ev) => ["INPUT", "SELECT", "TEXTAREA"].includes(ev.target.tagName) && ev.target.type !== "range";
 window.addEventListener("keydown", (ev) => {
   if (digitando(ev)) return;
+  if (ev.key.toLowerCase() === "f" && !ev.repeat && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+    // foto do vídeo ampliado; sem nenhum ampliado, do primeiro vídeo
+    const tile = document.querySelector(".video.ampliado") || document.querySelector(".video");
+    if (tile) tirarFoto(tile.dataset.id, tile);
+    return;
+  }
   if (ev.code === "Space") {
     ev.preventDefault();
     if (!ui.estop) enviar({ tipo: "estop", ativo: true }); // espaço só aciona; liberar é pelo botão

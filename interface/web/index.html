@@ -50,8 +50,18 @@
         <button id="btn-videos" class="discreto">Atualizar fontes</button>
       </div>
     </div>
+    <div class="fotos">
+      <label>Fotos para
+        <select id="sel-foto-cat">
+          <option value="calibracao">Calibração (xadrez)</option>
+          <option value="artefatos">Artefatos</option>
+        </select>
+      </label>
+      <label>Nome <input id="txt-foto-nome" type="text" placeholder="ex.: icosaedro_azul" maxlength="40"></label>
+      <span class="mono pequeno" id="l-fotos">—</span>
+    </div>
     <div id="grade-videos" class="grade-videos"></div>
-    <p class="dica">Clique num vídeo para ampliar · duplo clique para tela cheia</p>
+    <p class="dica">📷 ou tecla <b>F</b> salva a foto em <span class="mono">Projeto/fotos/</span> (F usa o vídeo ampliado, ou o primeiro) · clique no vídeo para ampliar · duplo clique para tela cheia</p>
   </section>
 
   <!-- ======================================================= telemetria -->
