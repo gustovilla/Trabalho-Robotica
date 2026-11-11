@@ -130,6 +130,19 @@ figcaption { color: var(--texto-2); font-size: 12px; margin-bottom: 4px; }
 /* ------------------------------------------------------------------ telemetria */
 .estado { font: 600 12px var(--mono); padding: 3px 10px; border-radius: 99px; background: var(--painel-2); border: 1px solid var(--borda); }
 .estado.falha { background: var(--perigo); border-color: var(--perigo); color: #fff; }
+.visao { background: var(--painel-2); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+.visao[hidden] { display: none; }
+.visao-topo { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.visao-topo span { color: var(--texto-2); }
+.visao-controles { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 8px 0; }
+.campo-linha { display: flex; align-items: center; gap: 6px; color: var(--texto-2); font-size: 12px; }
+.campo-linha input[type=range] { width: 110px; accent-color: var(--destaque); }
+.tabela-visao { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.tabela-visao th { text-align: left; color: var(--texto-2); font-weight: 500; font-size: 11px; padding: 2px 4px; }
+.tabela-visao td { padding: 3px 4px; border-top: 1px solid var(--borda); }
+.tabela-visao td:not(:first-child), .tabela-visao th:not(:first-child) { text-align: right; }
+.tabela-visao .vazio { color: var(--texto-2); text-align: left !important; }
+.tabela-visao .ponto { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; }
 .cartoes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .cartao { background: var(--painel-2); border-radius: 8px; padding: 8px 10px; min-width: 0; }
 .cartao span { display: block; color: var(--texto-2); font-size: 11px; }

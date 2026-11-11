@@ -346,7 +346,63 @@ function receberTelemetria(d) {
   rastro.push([d.pose.x_m, d.pose.y_m]);
   if (rastro.length > 600) rastro.shift();
   atualizarInfoVideos(d.videos);
+  atualizarVisao(d.visao);
 }
+
+// ------------------------------------------------------------------------- reconhecimento (YOLO)
+// mesmas cores das caixas desenhadas pelo servidor (lá em BGR, aqui em RGB)
+const ARTEFATOS = {
+  anel_com_base: { nome: "Argola sobre base", cor: "rgb(60,170,255)" },
+  corpo_estreitado: { nome: "Carretel", cor: "rgb(255,200,60)" },
+  anel_haste_base: { nome: "Argola sobre haste", cor: "rgb(200,90,255)" },
+  pino_haste_base: { nome: "Haste cilíndrica", cor: "rgb(120,220,80)" },
+  placa_oval_furada: { nome: "Barra com furo", cor: "rgb(255,120,60)" },
+  icosaedro_d20: { nome: "Icosaedro", cor: "rgb(60,230,230)" },
+};
+let visaoIniciada = false;
+
+function atualizarVisao(v) {
+  $("visao").hidden = !v;
+  if (!v) return;
+  if (!visaoIniciada) {
+    // controles começam com o que está no servidor
+    $("chk-caixas").checked = v.mostrar;
+    $("rng-conf").value = Math.round(v.conf_min * 100);
+    $("l-conf").textContent = v.conf_min.toFixed(2);
+    visaoIniciada = true;
+  }
+  const velho = v.idade_ms == null || v.idade_ms > 1500;
+  $("v-info").textContent = velho
+    ? `${v.modelo} · sem quadros novos`
+    : `${v.modelo} · ${v.fps} det/s · ${v.ms} ms`;
+  const corpo = $("v-lista");
+  if (velho || !v.dets.length) {
+    corpo.innerHTML = `<tr><td colspan="4" class="vazio">${velho ? "aguardando vídeo" : "nenhum artefato à vista"}</td></tr>`;
+    return;
+  }
+  corpo.innerHTML = "";
+  for (const d of v.dets) {
+    const a = ARTEFATOS[d.classe] ?? { nome: d.classe, cor: "#fff" };
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td><i class="ponto"></i></td><td>${d.conf.toFixed(2)}</td>
+      <td>${d.ang_deg == null ? "—" : `${d.ang_deg > 0 ? "+" : ""}${d.ang_deg.toFixed(1)}°`}</td><td>${d.pontos ?? "—"}</td>`;
+    tr.querySelector(".ponto").style.background = a.cor;
+    tr.firstElementChild.append(a.nome);
+    corpo.append(tr);
+  }
+}
+
+async function ajustarVisao(dados) {
+  const r = await fetch("/api/visao", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(dados),
+  }).then((x) => x.json()).catch(() => ({ ok: false }));
+  if (!r.ok) aviso("Não foi possível ajustar o reconhecimento");
+}
+$("chk-caixas").addEventListener("change", (e) => ajustarVisao({ mostrar: e.target.checked }));
+$("rng-conf").addEventListener("input", (e) => ($("l-conf").textContent = (e.target.value / 100).toFixed(2)));
+$("rng-conf").addEventListener("change", (e) => ajustarVisao({ conf: e.target.value / 100 }));
 
 // desenha em ritmo de tela, não a cada pacote
 function quadro() {

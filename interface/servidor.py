@@ -17,8 +17,9 @@ Depois abrir http://localhost:8080
 import os
 
 # receptor de vídeo do OpenCV com o menor buffer possível (mesmas opções do teste de latência)
+#   threads;1: o decodificador H.264 com várias threads segura um quadro por thread antes de entregar
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS",
-                      "fflags;nobuffer|flags;low_delay|probesize;32768|analyzeduration;0")
+                      "fflags;nobuffer|flags;low_delay|probesize;32768|analyzeduration;0|threads;1")
 
 import argparse
 import json
@@ -48,6 +49,12 @@ ap.add_argument("--xadrez", default="5x8", help="cantos internos do tabuleiro de
 ap.add_argument("--foto-remota", action="append", default=[], metavar="ID=URL",
                 help="tirar a foto desse vídeo pela câmera de origem, em resolução máxima "
                      "(ex.: 0=http://192.168.1.159:8090/foto, servido pelo pi/camera_pi.py)")
+ap.add_argument("--yolo", metavar="PESOS", help="reconhecer os artefatos com este modelo (ex.: weights_yolo_s.pt)")
+ap.add_argument("--yolo-video", default="0", help="id do vídeo em que o YOLO roda")
+ap.add_argument("--yolo-conf", type=float, default=0.5, help="confiança mínima das detecções")
+ap.add_argument("--yolo-imgsz", type=int, default=640, help="tamanho de entrada do YOLO (o modelo foi treinado em 640)")
+ap.add_argument("--calibracao", default=str(Path(__file__).parent.parent / "visao" / "calibracao_camera.json"),
+                help="calibração da câmera (para o ângulo de cada artefato em relação ao robô)")
 args = ap.parse_args()
 
 
@@ -71,7 +78,10 @@ class FonteVideo(threading.Thread):
                 "fps": round(self.fps, 1), "resolucao": self.resolucao}
 
     def publicar(self, frame):
-        ok, buf = cv.imencode(".jpg", frame, [cv.IMWRITE_JPEG_QUALITY, args.qualidade])
+        # as caixas do YOLO vão só na imagem do navegador; o quadro original (fotos, detector) fica limpo
+        detector = getattr(self, "detector", None)
+        visivel = detector.desenhar(frame) if detector is not None else frame
+        ok, buf = cv.imencode(".jpg", visivel, [cv.IMWRITE_JPEG_QUALITY, args.qualidade])
         if not ok:
             return
         with self.novo:
@@ -80,9 +90,20 @@ class FonteVideo(threading.Thread):
             self.quadro_n += 1
             self.novo.notify_all()
 
+    def contar_quadro(self, frame):
+        self.resolucao = f"{frame.shape[1]}x{frame.shape[0]}"
+        self.publicar(frame)
+        self._n += 1
+        agora = time.monotonic()
+        if agora - self._t_ant >= 1:
+            self.fps, self._t_ant, self._n = self._n / (agora - self._t_ant), agora, 0
+
     def run(self):
         if self.fonte.startswith("teste"):
             self.rodar_teste()
+            return
+        if "://" in self.fonte:
+            self.rodar_rede()
             return
         origem = int(self.fonte) if self.fonte.isdigit() else self.fonte
         while True:
@@ -104,6 +125,40 @@ class FonteVideo(threading.Thread):
                 if agora - t_ant >= 1:
                     self.fps, t_ant, n = n / (agora - t_ant), agora, 0
             cap.release()
+            self.status = "sem sinal"
+            self.fps = 0
+            time.sleep(1)
+
+    def rodar_rede(self):
+        """Vídeo de rede (UDP/RTSP/HTTP) pelo PyAV, com o decodificador em uma thread só.
+
+        O OpenCV decodifica H.264 com várias threads e cada uma segura um quadro: no vídeo do robô
+        isso dava ~490 ms de atraso, contra ~90 ms aqui (medido com latencia/medir_atraso_video.py).
+        """
+        import av
+
+        opcoes = {"fflags": "nobuffer", "flags": "low_delay", "probesize": "32768", "analyzeduration": "0"}
+        url = self.fonte
+        if url.startswith("udp://") and "?" not in url:
+            url += "?overrun_nonfatal=1&fifo_size=5000000"
+        while True:
+            try:
+                with av.open(url, options=opcoes, timeout=5) as conteiner:
+                    fluxo = conteiner.streams.video[0]
+                    fluxo.thread_type = "SLICE"
+                    fluxo.thread_count = 1
+                    fluxo.codec_context.flags |= av.codec.context.Flags.low_delay
+                    self._t_ant, self._n = time.monotonic(), 0
+                    for pacote in conteiner.demux(fluxo):
+                        try:
+                            quadros = pacote.decode()
+                        except av.error.InvalidDataError:
+                            continue  # pedaços antes do primeiro keyframe ou perdidos no Wi-Fi
+                        for q in quadros:
+                            self.status = "ao vivo"
+                            self.contar_quadro(q.to_ndarray(format="bgr24"))
+            except (av.error.FFmpegError, OSError):
+                pass  # sem dados por 5 s ou erro de rede: tenta de novo
             self.status = "sem sinal"
             self.fps = 0
             time.sleep(1)
@@ -135,14 +190,124 @@ class FonteVideo(threading.Thread):
             time.sleep(1 / 30)
 
 
+# ----------------------------------------------------------------------- reconhecimento (YOLO)
+PONTOS = {"anel_com_base": 3, "corpo_estreitado": 4, "anel_haste_base": 5,
+          "pino_haste_base": 6, "placa_oval_furada": 8, "icosaedro_d20": 4}  # tabela das regras (icosaedro: 4 cada)
+CORES = {"anel_com_base": (255, 170, 60), "corpo_estreitado": (60, 200, 255), "anel_haste_base": (255, 90, 200),
+         "pino_haste_base": (80, 220, 120), "placa_oval_furada": (60, 120, 255), "icosaedro_d20": (230, 230, 60)}
+
+
+class Detector(threading.Thread):
+    """Roda o YOLO no quadro mais novo de uma fonte, sem segurar o vídeo (que segue a 30 fps).
+
+    As caixas mais recentes são desenhadas em todos os quadros enviados ao navegador; o resultado
+    (classe, confiança, posição e ângulo em relação ao eixo da câmera) vai para a telemetria da
+    interface e, com --mqtt, para o tópico <robo>/visao, que o Raspberry usa na aproximação.
+    """
+
+    def __init__(self, fonte, pesos):
+        super().__init__(daemon=True)
+        from ultralytics import YOLO
+
+        self.fonte = fonte
+        self.modelo_nome = Path(pesos).name
+        self.modelo = YOLO(pesos)
+        self.modelo.predict(np.zeros((480, 640, 3), np.uint8), imgsz=args.yolo_imgsz, verbose=False)  # aquecimento
+        self.mostrar = True
+        self.conf = args.yolo_conf
+        self.trava = threading.Lock()
+        self.resultado = {"dets": [], "t": 0.0, "ms": 0.0, "fps": 0.0, "seq": 0}
+        self.calib = None
+        try:
+            c = json.loads(Path(args.calibracao).read_text(encoding="utf-8"))["video"]
+            self.calib = {"res": c["resolucao"], "fx": c["mtx"][0][0], "cx": c["mtx"][0][2]}
+        except (OSError, KeyError, ValueError):
+            print("YOLO: sem calibração; ângulo dos artefatos não será calculado")
+
+    def angulo(self, u, largura):
+        # ângulo horizontal do artefato em relação ao eixo da câmera (positivo = à direita)
+        if self.calib is None:
+            return None
+        escala = largura / self.calib["res"][0]
+        return round(math.degrees(math.atan((u - self.calib["cx"] * escala) / (self.calib["fx"] * escala))), 1)
+
+    def run(self):
+        visto, t_ant, n = -1, time.monotonic(), 0
+        while True:
+            with self.fonte.novo:
+                self.fonte.novo.wait_for(lambda: self.fonte.quadro_n != visto, timeout=2)
+                frame, visto = self.fonte.frame, self.fonte.quadro_n
+            if frame is None or not self.fonte.status.startswith("ao vivo"):
+                time.sleep(0.2)
+                continue
+            t0 = time.perf_counter()
+            r = self.modelo.predict(frame, imgsz=args.yolo_imgsz, conf=self.conf, verbose=False)[0]
+            ms = (time.perf_counter() - t0) * 1000
+            h, w = frame.shape[:2]
+            dets = []
+            for c, p, (x1, y1, x2, y2) in zip(r.boxes.cls.tolist(), r.boxes.conf.tolist(), r.boxes.xyxy.tolist()):
+                classe = self.modelo.names[int(c)]
+                dets.append({"classe": classe, "conf": round(p, 2), "pontos": PONTOS.get(classe),
+                             "caixa": [int(x1), int(y1), int(x2), int(y2)],
+                             "cx": round((x1 + x2) / 2 / w, 3), "cy": round((y1 + y2) / 2 / h, 3),
+                             "larg": round((x2 - x1) / w, 3), "ang_deg": self.angulo((x1 + x2) / 2, w)})
+            dets.sort(key=lambda d: -d["conf"])
+            n += 1
+            agora = time.monotonic()
+            with self.trava:
+                fps = self.resultado["fps"]
+                if agora - t_ant >= 1:
+                    fps, t_ant, n = n / (agora - t_ant), agora, 0
+                self.resultado = {"dets": dets, "t": time.time(), "ms": round(ms), "fps": round(fps, 1),
+                                  "seq": self.resultado["seq"] + 1}
+            if mqtt_cliente is not None and mqtt_cliente.is_connected():
+                mqtt_cliente.publish(f"{args.robo}/visao", json.dumps(
+                    {"seq": self.resultado["seq"], "t": self.resultado["t"], "modelo": self.modelo_nome,
+                     "dets": [{k: v for k, v in d.items() if k != "caixa"} for d in dets]}), qos=0)
+
+    def desenhar(self, frame):
+        with self.trava:
+            dets, t = self.resultado["dets"], self.resultado["t"]
+        if not self.mostrar or not dets or time.time() - t > 1.0:  # caixa velha mais engana do que ajuda
+            return frame
+        img = frame.copy()
+        for d in dets:
+            x1, y1, x2, y2 = d["caixa"]
+            cor = CORES.get(d["classe"], (255, 255, 255))
+            cv.rectangle(img, (x1, y1), (x2, y2), cor, 2)
+            rotulo = f"{d['classe']} {d['conf']:.2f}"
+            (tw, th), _ = cv.getTextSize(rotulo, cv.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+            y_txt = max(th + 6, y1)
+            cv.rectangle(img, (x1, y_txt - th - 6), (x1 + tw + 6, y_txt), cor, -1)
+            cv.putText(img, rotulo, (x1 + 3, y_txt - 4), cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1, cv.LINE_AA)
+        return img
+
+    def info(self):
+        with self.trava:
+            r = dict(self.resultado)
+        return {"modelo": self.modelo_nome, "video": self.fonte.id_fonte, "mostrar": self.mostrar,
+                "conf_min": self.conf, "ms": r["ms"], "fps": r["fps"],
+                "idade_ms": round((time.time() - r["t"]) * 1000) if r["t"] else None,
+                "dets": [{k: v for k, v in d.items() if k != "caixa"} for d in r["dets"]]}
+
+
 fontes = {}
 for i, item in enumerate(args.video or ["Câmera frontal (teste)=teste", "Câmera satélite (teste)=teste2"]):
     nome, _, fonte = item.partition("=")
     if not fonte:
         nome, fonte = f"Vídeo {i + 1}", nome
     fontes[str(i)] = FonteVideo(str(i), nome.strip(), fonte.strip())
+detector = None
+if args.yolo:
+    if args.yolo_video not in fontes:
+        raise SystemExit(f"--yolo-video {args.yolo_video}: não existe (vídeos: {', '.join(fontes)})")
+    print(f"YOLO: carregando {args.yolo} ...", flush=True)
+    detector = Detector(fontes[args.yolo_video], args.yolo)
+    fontes[args.yolo_video].detector = detector
 for f in fontes.values():
     f.start()
+if detector is not None:
+    detector.start()
 
 
 # ----------------------------------------------------------------------------- telemetria simulada
@@ -264,6 +429,17 @@ def tratar_comando(c):
     return {"ok": True, "mqtt": publicado}
 
 
+def ajustar_visao(c):
+    """Liga/desliga as caixas no vídeo e muda a confiança mínima do YOLO (pela interface)."""
+    if detector is None:
+        return {"ok": False, "erro": "servidor iniciado sem --yolo"}
+    if "mostrar" in c:
+        detector.mostrar = bool(c["mostrar"])
+    if "conf" in c:
+        detector.conf = min(0.95, max(0.05, float(c["conf"])))
+    return {"ok": True, "mostrar": detector.mostrar, "conf_min": detector.conf}
+
+
 # ------------------------------------------------------------------------------------------ fotos
 XADREZ = tuple(int(v) for v in args.xadrez.lower().split("x"))
 FOTO_REMOTA = dict(item.split("=", 1) for item in args.foto_remota)  # id do vídeo -> URL da foto
@@ -375,12 +551,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(corpo)
 
     def do_POST(self):
-        if self.path not in ("/api/comando", "/api/foto"):
+        if self.path not in ("/api/comando", "/api/foto", "/api/visao"):
             return self.send_error(404)
         try:
             c = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         except (ValueError, TypeError):
             return self.enviar_json({"ok": False, "erro": "JSON inválido"}, 400)
+        if self.path == "/api/visao":
+            return self.enviar_json(ajustar_visao(c))
         self.enviar_json(tratar_comando(c) if self.path == "/api/comando" else tirar_foto(c))
 
     def stream_video(self, fonte):
@@ -412,6 +590,7 @@ class Handler(BaseHTTPRequestHandler):
                     d = dict(simulador.dados)
                 d["videos"] = [f.info() for f in fontes.values()]
                 d["mqtt"] = bool(mqtt_cliente and mqtt_cliente.is_connected())
+                d["visao"] = detector.info() if detector is not None else None
                 self.wfile.write(f"data: {json.dumps(d, ensure_ascii=False)}\n\n".encode())
                 self.wfile.flush()
                 time.sleep(0.1)

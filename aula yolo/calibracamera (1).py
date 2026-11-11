@@ -20,7 +20,7 @@ objp[:,:2] = np.mgrid[0:5,0:8].T.reshape(-1,2)
 objpoints = [] # 3d point in real world space
 imgpoints = [] # 2d points in image plane.
  
-images = glob.glob('C:\\Users\\aula2\\Documents\\FOTOS AULA ROBOTICA\\*.jpg')
+images = glob.glob('C:\\Users\\pavil\\Documents\\PUC-Rio\\2026.2\\Robótica\\Projeto\\fotos\\calibracao\\*.jpg')
  
 for fname in images:
     img = cv.imread(fname)

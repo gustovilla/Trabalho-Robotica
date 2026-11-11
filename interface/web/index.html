@@ -71,6 +71,22 @@
       <span id="estado-fsm" class="estado">—</span>
     </div>
 
+    <div id="visao" class="visao" hidden>
+      <div class="visao-topo">
+        <strong>Artefatos detectados</strong>
+        <span id="v-info" class="mono pequeno">—</span>
+      </div>
+      <div class="visao-controles">
+        <label class="check"><input id="chk-caixas" type="checkbox" checked> Caixas no vídeo</label>
+        <label class="campo-linha">Confiança mín. <span id="l-conf" class="mono">0.50</span>
+          <input id="rng-conf" type="range" min="5" max="95" value="50"></label>
+      </div>
+      <table class="tabela-visao">
+        <thead><tr><th>Artefato</th><th>Conf.</th><th>Ângulo</th><th>Pontos</th></tr></thead>
+        <tbody id="v-lista"><tr><td colspan="4" class="vazio">nenhum artefato à vista</td></tr></tbody>
+      </table>
+    </div>
+
     <div class="cartoes">
       <div class="cartao"><span>Bateria</span><b id="t-bat-v">—</b><small id="t-bat-pct">—</small>
         <div class="barra"><i id="t-bat-barra"></i></div></div>

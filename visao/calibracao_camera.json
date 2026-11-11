@@ -1,0 +1,134 @@
+{
+  "xadrez_cantos_internos": [
+    5,
+    8
+  ],
+  "fotos_usadas": [
+    "calibracao_20261111_144858_569.jpg",
+    "calibracao_20261111_145921_204.jpg",
+    "calibracao_20261111_145928_699.jpg",
+    "calibracao_20261111_145931_414.jpg",
+    "calibracao_20261111_145934_971.jpg",
+    "calibracao_20261111_145938_256.jpg",
+    "calibracao_20261111_145939_646.jpg",
+    "calibracao_20261111_150017_165.jpg",
+    "calibracao_20261111_150044_212.jpg",
+    "calibracao_20261111_150203_596.jpg",
+    "calibracao_20261111_150208_854.jpg",
+    "calibracao_20261111_150215_685.jpg",
+    "calibracao_20261111_150229_887.jpg"
+  ],
+  "fotos_ignoradas": [
+    {
+      "arquivo": "calibracao_20261111_145642_338.jpg",
+      "motivo": "xadrez não encontrado"
+    },
+    {
+      "arquivo": "calibracao_20261111_145652_285.jpg",
+      "motivo": "xadrez não encontrado"
+    },
+    {
+      "arquivo": "calibracao_20261111_145900_413.jpg",
+      "motivo": "xadrez não encontrado"
+    },
+    {
+      "arquivo": "calibracao_20261111_145929_535.jpg",
+      "motivo": "xadrez não encontrado"
+    },
+    {
+      "arquivo": "calibracao_20261111_145951_130.jpg",
+      "motivo": "xadrez não encontrado"
+    },
+    {
+      "arquivo": "calibracao_20261111_150009_452.jpg",
+      "motivo": "xadrez não encontrado"
+    },
+    {
+      "arquivo": "calibracao_20261111_150019_113.jpg",
+      "motivo": "xadrez não encontrado"
+    },
+    {
+      "arquivo": "calibracao_20261111_150223_562.jpg",
+      "motivo": "xadrez não encontrado"
+    }
+  ],
+  "erro_rms_px": 1.8669464751988525,
+  "erro_por_foto_px": {
+    "calibracao_20261111_144858_569.jpg": 1.1411333084106445,
+    "calibracao_20261111_145921_204.jpg": 0.8484835028648376,
+    "calibracao_20261111_145928_699.jpg": 1.9411598443984985,
+    "calibracao_20261111_145931_414.jpg": 0.9256646633148193,
+    "calibracao_20261111_145934_971.jpg": 3.2494404315948486,
+    "calibracao_20261111_145938_256.jpg": 3.622854709625244,
+    "calibracao_20261111_145939_646.jpg": 0.6638473272323608,
+    "calibracao_20261111_150017_165.jpg": 0.9904857277870178,
+    "calibracao_20261111_150044_212.jpg": 1.5498197078704834,
+    "calibracao_20261111_150203_596.jpg": 2.3364672660827637,
+    "calibracao_20261111_150208_854.jpg": 1.8287090063095093,
+    "calibracao_20261111_150215_685.jpg": 1.0907835960388184,
+    "calibracao_20261111_150229_887.jpg": 1.0786633491516113
+  },
+  "foto": {
+    "resolucao": [
+      3280,
+      2464
+    ],
+    "mtx": [
+      [
+        2540.297024735312,
+        0.0,
+        1742.9789308061593
+      ],
+      [
+        0.0,
+        2548.604591309165,
+        1317.0535333789248
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ]
+  },
+  "video": {
+    "resolucao": [
+      640,
+      480
+    ],
+    "mtx": [
+      [
+        495.6677121434755,
+        0.0,
+        339.6910108890067
+      ],
+      [
+        0.0,
+        496.4814138913958,
+        256.1662727361542
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ]
+  },
+  "dist": [
+    0.19322669856834873,
+    -0.3181755387550002,
+    0.010706317473277084,
+    0.01410358507122904,
+    0.13361738810320153
+  ],
+  "camera_params_apriltag_video": [
+    495.6677121434755,
+    496.4814138913958,
+    339.6910108890067,
+    256.1662727361542
+  ],
+  "fov_graus": [
+    65.69207201320589,
+    51.59841105572853
+  ]
+}

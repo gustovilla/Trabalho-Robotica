@@ -13,8 +13,9 @@ model = YOLO("yolo26n-seg.pt")
 
 tag_size = 0.04
 
-mtx=np.array([[915.45513862,   0,         355.10126585],
- [  0,         918.20334934, 237.10073577],
+# calibração da Pi Camera v2 do robô no vídeo 640x480 (visao/calibrar_camera.py, 11/11/2026)
+mtx=np.array([[495.6677,   0,         339.691],
+ [  0,         496.4814, 256.1663],
  [  0,           0,           1        ]])
 
 at_detector = Detector(
@@ -34,7 +35,7 @@ camera_params = (
     mtx[1,2]
 )
 
-dist_coeffs = np.array([[0,0,0,0]])
+dist_coeffs = np.array([[0.1932, -0.3182, 0.0107, 0.0141, 0.1336]])  # k1, k2, p1, p2, k3
 
 
 while camera.isOpened():
@@ -87,8 +88,9 @@ tag_size = 0.04
 
 img_counter = 0
 
-mtx=np.array([[915.45513862,   0,         355.10126585],
- [  0,         918.20334934, 237.10073577],
+# calibração da Pi Camera v2 do robô no vídeo 640x480 (visao/calibrar_camera.py, 11/11/2026)
+mtx=np.array([[495.6677,   0,         339.691],
+ [  0,         496.4814, 256.1663],
  [  0,           0,           1        ]])
 
 at_detector = Detector(
@@ -108,7 +110,7 @@ camera_params = (
     mtx[1,2]
 )
 
-dist_coeffs = np.array([[0,0,0,0]])
+dist_coeffs = np.array([[0.1932, -0.3182, 0.0107, 0.0141, 0.1336]])  # k1, k2, p1, p2, k3
 
 while True:
     ret, frame = camera.read()

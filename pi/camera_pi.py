@@ -35,6 +35,13 @@ ap.add_argument("--porta-foto", type=int, default=8090, help="porta HTTP das fot
 ap.add_argument("--qualidade-foto", type=int, default=85,
                 help="qualidade JPEG das fotos (85: ~metade do tamanho de 95, chega mais rápido pelo Wi-Fi do Pi 3)")
 ap.add_argument("--rotacao", type=int, choices=[0, 180], default=0, help="girar a imagem (o sensor só aceita 0 ou 180)")
+ap.add_argument("--saida", choices=["pyav", "ffmpeg"], default="pyav",
+                help="quem empacota o H.264 em MPEG-TS: pyav (dentro do picamera2) ou um processo ffmpeg")
+ap.add_argument("--mux-buffer", action="store_true",
+                help="deixar o buffer padrão do MPEG-TS do ffmpeg (~0,7 s de muxdelay); só para comparação")
+ap.add_argument("--carimbo", action="store_true",
+                help="diagnóstico: grava a hora do Pi (ms) como faixa de blocos no topo do vídeo, "
+                     "para latencia/medir_atraso_video.py medir o atraso câmera -> interface")
 args = ap.parse_args()
 largura, altura = (int(v) for v in args.tamanho.lower().split("x"))
 
@@ -59,14 +66,77 @@ cfg_foto = picam2.create_still_configuration(
 )
 picam2.configure(cfg_video)
 
-# o encoder entrega H.264 cru; o ffmpeg só empacota em MPEG-TS e manda por UDP (igual ao robo_video.py)
-ffmpeg = subprocess.Popen(
-    ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-fflags", "nobuffer",
-     "-f", "h264", "-framerate", str(args.fps), "-i", "-", "-c:v", "copy", "-bsf:v", "dump_extra",
-     "-f", "mpegts", "-mpegts_flags", "resend_headers", f"udp://{args.gs}:{args.porta}?pkt_size=1316"],
-    stdin=subprocess.PIPE,
-)
-saida = FileOutput(ffmpeg.stdin)
+if args.carimbo:
+    from picamera2 import MappedArray
+
+    BLOCO, BITS = 16, 32  # blocos alinhados aos macroblocos do H.264: sobrevivem à compressão
+
+    import collections
+    t_quadros = collections.deque(maxlen=120)  # hora do carimbo de cada quadro, na ordem em que entram no encoder
+
+    def carimbar(request):
+        # hora do Pi em ms (32 bits, volta a zero a cada ~49 dias) no plano Y do YUV420
+        t_quadros.append(time.monotonic())
+        ms = int(time.time() * 1000) & 0xFFFFFFFF
+        bits = [1, 0] + [(ms >> (BITS - 1 - i)) & 1 for i in range(BITS)]
+        with MappedArray(request, "main") as m:
+            y = m.array  # YUV420: as primeiras `altura` linhas são a luminância
+            for i, b in enumerate(bits):
+                y[0:BLOCO, i * BLOCO:(i + 1) * BLOCO] = 235 if b else 16
+
+    picam2.pre_callback = carimbar
+
+# o encoder entrega H.264 cru, que é empacotado em MPEG-TS e mandado por UDP (o formato do robo_video.py)
+destino = f"udp://{args.gs}:{args.porta}?pkt_size=1316"
+ffmpeg = None
+saida_falhou = threading.Event()
+if args.saida == "pyav":
+    from picamera2.outputs import PyavOutput
+    saida = PyavOutput(destino, format="mpegts")
+    # se um envio falha (ex.: "Connection refused" com a interface do PC fechada), o PyavOutput fecha
+    # a saída e não reabre mais: o vídeo some sem erro. O vigia abaixo religa quando isso acontece.
+    saida.error_callback = lambda e: (print(f"saída de vídeo falhou: {e}", flush=True), saida_falhou.set())
+else:
+    # Sem -muxdelay/-muxpreload 0 o muxer MPEG-TS segura ~0,7 s de vídeo antes de mandar.
+    sem_buffer = [] if args.mux_buffer else ["-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1"]
+    ffmpeg = subprocess.Popen(
+        ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-fflags", "nobuffer",
+         "-f", "h264", "-framerate", str(args.fps), "-i", "-", "-c:v", "copy", "-bsf:v", "dump_extra",
+         *sem_buffer, "-f", "mpegts", "-mpegts_flags", "resend_headers", destino],
+        stdin=subprocess.PIPE,
+    )
+    saida = FileOutput(ffmpeg.stdin)
+
+if args.carimbo:
+    # diagnóstico: tempo entre o quadro sair da câmera (carimbo) e sair do encoder H.264, no log a cada 5 s
+    _saida_original = saida.outputframe
+    _medidas, _ultimo_log = [], [time.monotonic()]
+
+    def outputframe_medido(*a, **k):
+        agora = time.monotonic()
+        if t_quadros:
+            _medidas.append((agora - t_quadros.popleft()) * 1000)
+        if agora - _ultimo_log[0] >= 5 and _medidas:
+            m = sorted(_medidas)
+            print(f"encoder: câmera -> H.264 pronto p50 {m[len(m) // 2]:.0f} ms, máx {m[-1]:.0f} ms, "
+                  f"{len(t_quadros)} quadros na fila", flush=True)
+            _medidas.clear()
+            _ultimo_log[0] = agora
+        return _saida_original(*a, **k)
+
+    saida.outputframe = outputframe_medido
+
+# hora do último quadro entregue à saída, para o vigia abaixo
+ultimo_quadro = [time.monotonic()]
+_outputframe_anterior = saida.outputframe
+
+
+def outputframe_vigiado(*a, **k):
+    ultimo_quadro[0] = time.monotonic()
+    return _outputframe_anterior(*a, **k)
+
+
+saida.outputframe = outputframe_vigiado
 
 
 def novo_encoder():
@@ -94,7 +164,35 @@ def capturar_foto():
         finally:
             encoder = novo_encoder()
             picam2.start_encoder(encoder, saida)
+            ultimo_quadro[0] = time.monotonic()
         return imagem, time.monotonic() - t0
+
+
+def vigiar_video():
+    """Religa o encoder (e com ele a saída de rede) se a saída falhar ou nenhum quadro sair por 3 s.
+
+    Visto em 11/11: depois que a interface do PC fechou e reabriu (porta UDP fechada por um tempo),
+    o vídeo parou e só voltou reiniciando o encoder.
+    """
+    global encoder
+    while True:
+        time.sleep(1)
+        with trava:  # não briga com uma foto em andamento
+            parado = time.monotonic() - ultimo_quadro[0]
+            if parado < 3 and not saida_falhou.is_set():
+                continue
+            saida_falhou.clear()
+            print(f"vídeo parado (último quadro há {parado:.1f} s): reiniciando o encoder e a saída", flush=True)
+            try:
+                picam2.stop_encoder()
+            except Exception as e:
+                print(f"  stop_encoder: {e}", flush=True)
+            encoder = novo_encoder()
+            picam2.start_encoder(encoder, saida)
+            ultimo_quadro[0] = time.monotonic()
+
+
+threading.Thread(target=vigiar_video, daemon=True).start()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -145,5 +243,6 @@ except KeyboardInterrupt:
 finally:
     picam2.stop_encoder()
     picam2.stop()
-    ffmpeg.stdin.close()
-    ffmpeg.wait(timeout=5)
+    if ffmpeg is not None:
+        ffmpeg.stdin.close()
+        ffmpeg.wait(timeout=5)

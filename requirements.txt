@@ -12,6 +12,7 @@ ultralytics>=8.4          # instala o torch/torchvision (CPU); para GPU, instala
 pupil-apriltags>=1.0.4
 ncnn>=1.0.20261020        # inferência dos modelos exportados para NCNN (usado no Pi)
 pillow>=12.3
+av>=14.2                  # recebe o vídeo do robô com baixo atraso (o OpenCV acumulava ~0,4 s)
 
 # comunicação
 paho-mqtt>=2.1            # cliente MQTT (Pi e base)
