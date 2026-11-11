@@ -1,0 +1,670 @@
+import { BRACO, cinematicaDireta, cinematicaInversa } from "./cinematica.js";
+
+const $ = (id) => document.getElementById(id);
+const cor = (nome) => getComputedStyle(document.documentElement).getPropertyValue(nome).trim();
+
+// estado da interface (o que o operador está comandando) e o último pacote de telemetria
+const ui = {
+  modo: "ESPERA",
+  estop: false,
+  braco: { base: 90, ombro: 60, cotovelo: 90, garra: 0, ferramenta: "pinca_1" },
+  cinematica: "direta",
+  alvo: null, // {x, z} em cm, só na cinemática inversa
+};
+let telem = null;
+
+// ------------------------------------------------------------------------------------ utilidades
+async function enviar(cmd) {
+  try {
+    const r = await fetch("/api/comando", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...cmd, t: Date.now() / 1000 }),
+    });
+    return await r.json();
+  } catch {
+    aviso("Sem resposta do servidor");
+    return { ok: false };
+  }
+}
+
+let avisoTimer;
+function aviso(texto) {
+  const el = $("aviso");
+  el.textContent = texto;
+  el.hidden = false;
+  clearTimeout(avisoTimer);
+  avisoTimer = setTimeout(() => (el.hidden = true), 2500);
+}
+
+const limitar = (v, [a, b]) => Math.min(b, Math.max(a, v));
+const graus = (rad) => (rad * 180) / Math.PI;
+const rad = (g) => (g * Math.PI) / 180;
+const fmt = (v, casas = 0) => (v == null || Number.isNaN(v) ? "—" : Number(v).toFixed(casas));
+
+// canvas nítido em telas de alta densidade; chama desenhar() sempre que o tamanho muda
+function prepararCanvas(canvas, desenhar) {
+  const ctx = canvas.getContext("2d");
+  const ajustar = () => {
+    const r = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.round(r.width * dpr));
+    canvas.height = Math.max(1, Math.round(r.height * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    desenhar();
+  };
+  new ResizeObserver(ajustar).observe(canvas);
+  return { ctx, largura: () => canvas.getBoundingClientRect().width, altura: () => canvas.getBoundingClientRect().height };
+}
+
+const pontoNoCanvas = (canvas, ev) => {
+  const r = canvas.getBoundingClientRect();
+  return [ev.clientX - r.left, ev.clientY - r.top];
+};
+
+function distSegmento([px, py], [ax, ay], [bx, by]) {
+  const dx = bx - ax, dy = by - ay;
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+// ---------------------------------------------------------------------------- modo e emergência
+document.querySelectorAll("[data-modo]").forEach((b) =>
+  b.addEventListener("click", async () => {
+    if (ui.estop) return aviso("Libere a parada de emergência antes de trocar o modo");
+    await enviar({ tipo: "modo", modo: b.dataset.modo });
+  })
+);
+
+$("btn-estop").addEventListener("click", async () => {
+  if (!ui.estop) return enviar({ tipo: "estop", ativo: true });
+  if (confirm("Liberar a parada de emergência?")) await enviar({ tipo: "estop", ativo: false });
+});
+
+function atualizarTravas() {
+  const manual = ui.modo === "MANUAL" && !ui.estop;
+  $("trava-braco").hidden = manual;
+  $("trava-conducao").hidden = manual;
+}
+
+// --------------------------------------------------------------------------------- cronômetro
+const DURACAO = 4 * 60 * 1000;
+let restante = DURACAO, inicioTempo = null;
+function tempoRestante() {
+  return inicioTempo == null ? restante : Math.max(0, restante - (performance.now() - inicioTempo));
+}
+function desenharTempo() {
+  const ms = tempoRestante();
+  const s = Math.ceil(ms / 1000);
+  const el = $("tempo");
+  el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  el.classList.toggle("acabando", ms > 0 && ms <= 30000);
+  el.classList.toggle("fim", ms === 0);
+  if (ms === 0 && inicioTempo != null) {
+    restante = 0;
+    inicioTempo = null;
+    $("btn-tempo").textContent = "Iniciar";
+    aviso("Fim da tentativa");
+  }
+}
+$("btn-tempo").addEventListener("click", () => {
+  if (inicioTempo == null) {
+    if (restante === 0) restante = DURACAO;
+    inicioTempo = performance.now();
+    $("btn-tempo").textContent = "Pausar";
+  } else {
+    restante = tempoRestante();
+    inicioTempo = null;
+    $("btn-tempo").textContent = "Iniciar";
+  }
+});
+$("btn-tempo-zerar").addEventListener("click", () => {
+  restante = DURACAO;
+  inicioTempo = null;
+  $("btn-tempo").textContent = "Iniciar";
+  desenharTempo();
+});
+setInterval(desenharTempo, 200);
+
+// ------------------------------------------------------------------------------------- vídeos
+let videos = [];
+async function carregarVideos() {
+  try {
+    videos = await (await fetch("/api/videos")).json();
+  } catch {
+    videos = [];
+  }
+  const grade = $("grade-videos");
+  grade.innerHTML = "";
+  for (const v of videos) {
+    const el = document.createElement("div");
+    el.className = "video";
+    el.dataset.id = v.id;
+    el.innerHTML = `<img alt="${v.nome}" src="/video/${v.id}.mjpg?t=${Date.now()}">
+      <span class="rotulo"></span><span class="info">conectando…</span>`;
+    el.querySelector(".rotulo").textContent = v.nome;
+    el.addEventListener("click", () => el.classList.toggle("ampliado"));
+    el.addEventListener("dblclick", () => el.requestFullscreen?.());
+    grade.append(el);
+  }
+  ajustarColunas();
+}
+function ajustarColunas() {
+  const sel = $("sel-colunas").value;
+  const n = videos.length;
+  const col = sel === "auto" ? (n <= 1 ? 1 : n <= 4 ? 2 : 3) : Number(sel);
+  $("grade-videos").style.setProperty("--colunas", col);
+}
+function atualizarInfoVideos(lista) {
+  for (const v of lista || []) {
+    const info = document.querySelector(`.video[data-id="${v.id}"] .info`);
+    if (!info) continue;
+    const vivo = v.status.startsWith("ao vivo");
+    info.textContent = vivo ? `${v.status} · ${v.fps} fps · ${v.resolucao ?? ""}` : v.status;
+    info.classList.toggle("off", !vivo);
+  }
+}
+$("sel-colunas").addEventListener("change", ajustarColunas);
+$("btn-videos").addEventListener("click", carregarVideos);
+carregarVideos();
+
+// ----------------------------------------------------------------------------- gráficos simples
+class Grafico {
+  constructor(canvas, series, { min, max } = {}) {
+    this.series = series.map((s) => ({ ...s, dados: [] }));
+    this.min = min;
+    this.max = max;
+    this.tela = prepararCanvas(canvas, () => this.desenhar());
+  }
+  adicionar(valores) {
+    this.series.forEach((s, i) => {
+      s.dados.push(valores[i]);
+      if (s.dados.length > 300) s.dados.shift(); // 30 s a 10 Hz
+    });
+  }
+  desenhar() {
+    const { ctx } = this.tela, w = this.tela.largura(), h = this.tela.altura();
+    ctx.clearRect(0, 0, w, h);
+    const todos = this.series.flatMap((s) => s.dados).filter((v) => v != null);
+    if (!todos.length) return;
+    let lo = this.min ?? Math.min(...todos), hi = this.max ?? Math.max(...todos);
+    if (hi - lo < 1e-6) { lo -= 1; hi += 1; }
+    const pad = (hi - lo) * 0.1;
+    lo -= pad; hi += pad;
+    if (this.min != null) lo = Math.max(lo, this.min);
+    const y = (v) => h - 4 - ((v - lo) / (hi - lo)) * (h - 8);
+    ctx.strokeStyle = cor("--grade");
+    ctx.lineWidth = 1;
+    if (lo < 0 && hi > 0) { ctx.beginPath(); ctx.moveTo(0, y(0)); ctx.lineTo(w, y(0)); ctx.stroke(); }
+    for (const s of this.series) {
+      ctx.strokeStyle = cor(s.cor);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      s.dados.forEach((v, i) => {
+        const x = (i / 299) * w;
+        i ? ctx.lineTo(x, y(v)) : ctx.moveTo(x, y(v));
+      });
+      ctx.stroke();
+    }
+    ctx.fillStyle = cor("--texto-2");
+    ctx.font = "10px " + cor("--mono");
+    ctx.fillText(hi.toFixed(1), 4, 11);
+    ctx.fillText(lo.toFixed(1), 4, h - 4);
+  }
+}
+const gBat = new Grafico($("g-bat"), [{ cor: "--ok" }]);
+const gTof = new Grafico($("g-tof"), [{ cor: "--destaque" }], { min: 0 });
+const gRodas = new Grafico($("g-rodas"), [{ cor: "--esq" }, { cor: "--dir" }]);
+
+// ------------------------------------------------------------------------------------ mapa
+const ZONA_RESGATE = { x: 0, y: 0, lado: 0.5 }; // canto da área verde (m); ajustar à arena real
+const rastro = [];
+const mapa = prepararCanvas($("mapa"), desenharMapa);
+function desenharMapa() {
+  const { ctx } = mapa, w = mapa.largura(), h = mapa.altura();
+  const m = 10, s = (Math.min(w, h) - 2 * m) / 2; // px por metro
+  const P = (x, y) => [m + x * s, h - m - y * s];
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = cor("--painel-2");
+  ctx.fillRect(m, h - m - 2 * s, 2 * s, 2 * s);
+  ctx.strokeStyle = cor("--grade");
+  ctx.lineWidth = 1;
+  for (let i = 0.5; i < 2; i += 0.5) {
+    ctx.beginPath(); ctx.moveTo(...P(i, 0)); ctx.lineTo(...P(i, 2)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(...P(0, i)); ctx.lineTo(...P(2, i)); ctx.stroke();
+  }
+  ctx.strokeStyle = cor("--zona");
+  ctx.lineWidth = 2;
+  const [zx, zy] = P(ZONA_RESGATE.x, ZONA_RESGATE.y + ZONA_RESGATE.lado);
+  ctx.strokeRect(zx, zy, ZONA_RESGATE.lado * s, ZONA_RESGATE.lado * s);
+  ctx.strokeStyle = cor("--texto-2");
+  ctx.strokeRect(m, h - m - 2 * s, 2 * s, 2 * s);
+
+  if (rastro.length > 1) {
+    ctx.strokeStyle = cor("--destaque");
+    ctx.globalAlpha = 0.4;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    rastro.forEach(([x, y], i) => (i ? ctx.lineTo(...P(x, y)) : ctx.moveTo(...P(x, y))));
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  const pose = telem?.pose;
+  if (!pose) return;
+  const [rx, ry] = P(pose.x_m, pose.y_m);
+  const a = -rad(pose.yaw_deg); // y da tela cresce para baixo
+  ctx.save();
+  ctx.translate(rx, ry);
+  ctx.rotate(a);
+  ctx.fillStyle = cor("--destaque");
+  ctx.beginPath();
+  ctx.moveTo(12, 0); ctx.lineTo(-8, 7); ctx.lineTo(-8, -7); ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------------- telemetria
+function definir(id, texto, classe) {
+  const el = $(id);
+  el.textContent = texto;
+  if (classe !== undefined) el.className = classe;
+}
+
+function receberTelemetria(d) {
+  telem = d;
+  ui.modo = d.modo;
+  ui.estop = d.estop;
+
+  $("selo-servidor").classList.add("on");
+  $("selo-mqtt").classList.toggle("on", !!d.mqtt);
+  $("selo-simulado").hidden = !d.simulado;
+  document.querySelectorAll("[data-modo]").forEach((b) => b.classList.toggle("ativo", b.dataset.modo === d.modo));
+  const estop = $("btn-estop");
+  estop.classList.toggle("ativo", d.estop);
+  estop.textContent = d.estop ? "LIBERAR" : "PARAR";
+  definir("estado-fsm", d.estado, "estado" + (d.estado === "SAFE_STOP" || d.estado === "FAULT" ? " falha" : ""));
+  atualizarTravas();
+
+  const b = d.bateria;
+  definir("t-bat-v", `${fmt(b.tensao_v, 2)} V`, b.tensao_v < 11.1 ? "perigo" : b.tensao_v < 11.4 ? "alerta" : "");
+  definir("t-bat-pct", `${fmt(b.percentual)}% estimado`);
+  $("t-bat-barra").style.width = `${b.percentual}%`;
+  $("t-bat-barra").style.background = cor(b.percentual < 20 ? "--perigo" : b.percentual < 40 ? "--alerta" : "--ok");
+  definir("t-bat-a", `${fmt(b.corrente_a, 2)} A`);
+  definir("t-tof", `${fmt(d.tof_mm)} mm`, d.tof_mm < 120 ? "alerta" : "");
+  definir("t-yaw", `${fmt(d.pose.yaw_deg, 1)}°`);
+  definir("t-giro", `giro ${fmt(d.imu.giro_z_dps, 1)} °/s`);
+  definir("t-esq", fmt(d.rodas.esq_cm_s, 1));
+  definir("t-dir", fmt(d.rodas.dir_cm_s, 1));
+  definir("t-lat", `${fmt(d.link.latencia_ms)} ms`, d.link.latencia_ms > 150 ? "alerta" : "");
+  definir("t-link", `${d.link.rssi_dbm} dBm · perda ${fmt(d.link.perda_pct, 1)}%`);
+  definir("t-pi-temp", `${fmt(d.pi.temp_c, 1)} °C`, d.pi.temp_c > 75 ? "alerta" : "");
+  definir("t-pi-cpu", `CPU ${fmt(d.pi.cpu_pct)}%`);
+  definir("t-pose", `x ${fmt(d.pose.x_m, 2)} · y ${fmt(d.pose.y_m, 2)} m`);
+
+  gBat.adicionar([b.tensao_v]);
+  gTof.adicionar([d.tof_mm]);
+  gRodas.adicionar([d.rodas.esq_cm_s, d.rodas.dir_cm_s]);
+  rastro.push([d.pose.x_m, d.pose.y_m]);
+  if (rastro.length > 600) rastro.shift();
+  atualizarInfoVideos(d.videos);
+}
+
+// desenha em ritmo de tela, não a cada pacote
+function quadro() {
+  gBat.desenhar(); gTof.desenhar(); gRodas.desenhar(); desenharMapa();
+  requestAnimationFrame(quadro);
+}
+requestAnimationFrame(quadro);
+
+const sse = new EventSource("/api/telemetria");
+sse.onmessage = (e) => receberTelemetria(JSON.parse(e.data));
+sse.onerror = () => {
+  $("selo-servidor").classList.remove("on");
+  $("selo-mqtt").classList.remove("on");
+};
+
+// ---------------------------------------------------------------------- braço: vista lateral
+// Só um desenho controlado pelo mouse. O traçado usa os ângulos para posicionar os elos na tela;
+// as contas de verdade (com offsets dos servos etc.) ficam em cinematica.js.
+const lat = { canvas: $("c-lateral"), arrastando: null };
+lat.tela = prepararCanvas(lat.canvas, desenharLateral);
+
+function geometriaLateral() {
+  const w = lat.tela.largura(), h = lat.tela.altura();
+  const alcance = BRACO.L1_cm + BRACO.L2_cm;
+  const xMin = -10, xMax = alcance + 4, zMin = -BRACO.alturaOmbro_cm - 3, zMax = alcance + 3;
+  const s = Math.min(w / (xMax - xMin), h / (zMax - zMin));
+  const ox = (w - (xMax - xMin) * s) / 2 - xMin * s;
+  const oz = h - (h - (zMax - zMin) * s) / 2 + zMin * s;
+  const px = (x, z) => [ox + x * s, oz - z * s];
+  const cm = ([x, y]) => [(x - ox) / s, (oz - y) / s];
+  const a1 = rad(ui.braco.ombro), a2 = rad(ui.braco.ombro + ui.braco.cotovelo);
+  const cotovelo = [BRACO.L1_cm * Math.cos(a1), BRACO.L1_cm * Math.sin(a1)];
+  const ponta = [cotovelo[0] + BRACO.L2_cm * Math.cos(a2), cotovelo[1] + BRACO.L2_cm * Math.sin(a2)];
+  return { w, h, s, px, cm, ombro: px(0, 0), cotovelo: px(...cotovelo), ponta: px(...ponta), a2 };
+}
+
+function desenharLateral() {
+  const { ctx } = lat.tela;
+  const g = geometriaLateral();
+  ctx.clearRect(0, 0, g.w, g.h);
+
+  // chão, chassi e alcance
+  ctx.strokeStyle = cor("--grade");
+  ctx.lineWidth = 1;
+  const [, yChao] = g.px(0, -BRACO.alturaOmbro_cm);
+  ctx.beginPath(); ctx.moveTo(0, yChao); ctx.lineTo(g.w, yChao); ctx.stroke();
+  ctx.fillStyle = cor("--borda");
+  const [cx0, cy0] = g.px(-9, -BRACO.alturaOmbro_cm + 9);
+  ctx.fillRect(cx0, cy0, 18 * g.s, 7 * g.s);
+  ctx.setLineDash([4, 5]);
+  ctx.beginPath();
+  ctx.arc(...g.ombro, (BRACO.L1_cm + BRACO.L2_cm) * g.s, -Math.PI, 0.25);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // alvo da cinemática inversa
+  if (ui.cinematica === "inversa" && ui.alvo) {
+    const [tx, ty] = g.px(ui.alvo.x, ui.alvo.z);
+    ctx.strokeStyle = cor("--alerta");
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(tx, ty, 9, 0, 2 * Math.PI);
+    ctx.moveTo(tx - 15, ty); ctx.lineTo(tx + 15, ty);
+    ctx.moveTo(tx, ty - 15); ctx.lineTo(tx, ty + 15);
+    ctx.stroke();
+  }
+
+  // elos
+  const elo = (a, b, destaque) => {
+    ctx.strokeStyle = destaque ? cor("--destaque") : cor("--texto-2");
+    ctx.lineWidth = 9;
+    ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke();
+  };
+  elo(g.ombro, g.cotovelo, lat.arrastando === "ombro");
+  elo(g.cotovelo, g.ponta, lat.arrastando === "cotovelo");
+
+  // garra: dois dedos que abrem e fecham conforme o controle
+  if (ui.braco.ferramenta !== "vassoura") {
+    const abertura = rad(35 * (1 - ui.braco.garra / 100) + 4);
+    const dir = -g.a2; // tela tem y para baixo
+    ctx.strokeStyle = cor("--texto");
+    ctx.lineWidth = 3;
+    for (const sinal of [1, -1]) {
+      const a = dir + sinal * abertura;
+      ctx.beginPath();
+      ctx.moveTo(...g.ponta);
+      ctx.lineTo(g.ponta[0] + 18 * Math.cos(a), g.ponta[1] + 18 * Math.sin(a));
+      ctx.stroke();
+    }
+  } else {
+    const a = -g.a2 + Math.PI / 2;
+    ctx.strokeStyle = cor("--alerta");
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(g.ponta[0] + 14 * Math.cos(a), g.ponta[1] + 14 * Math.sin(a));
+    ctx.lineTo(g.ponta[0] - 14 * Math.cos(a), g.ponta[1] - 14 * Math.sin(a));
+    ctx.stroke();
+  }
+
+  // juntas
+  ctx.fillStyle = cor("--painel");
+  ctx.strokeStyle = cor("--texto");
+  ctx.lineWidth = 2;
+  for (const p of [g.ombro, g.cotovelo]) {
+    ctx.beginPath(); ctx.arc(...p, 7, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+  }
+}
+
+function eloSobOMouse(p) {
+  const g = geometriaLateral();
+  const d1 = distSegmento(p, g.ombro, g.cotovelo);
+  const d2 = Math.min(distSegmento(p, g.cotovelo, g.ponta), Math.hypot(p[0] - g.ponta[0], p[1] - g.ponta[1]) - 6);
+  if (Math.min(d1, d2) > 22) return null;
+  return d2 <= d1 ? "cotovelo" : "ombro";
+}
+
+function moverLateral(p) {
+  const g = geometriaLateral();
+  const [x, z] = g.cm(p);
+  if (ui.cinematica === "inversa") {
+    const alcance = BRACO.L1_cm + BRACO.L2_cm;
+    const r = Math.hypot(x, z);
+    ui.alvo = r > alcance ? { x: (x * alcance) / r, z: (z * alcance) / r } : { x, z };
+    const sol = cinematicaInversa(ui.alvo.x, ui.alvo.z);
+    if (sol) {
+      ui.braco.ombro = limitar(sol.ombro, BRACO.limites.ombro);
+      ui.braco.cotovelo = limitar(sol.cotovelo, BRACO.limites.cotovelo);
+    }
+  } else if (lat.arrastando === "ombro") {
+    ui.braco.ombro = limitar(graus(Math.atan2(z, x)), BRACO.limites.ombro);
+  } else if (lat.arrastando === "cotovelo") {
+    const [ex, ez] = g.cm(g.cotovelo);
+    let rel = graus(Math.atan2(z - ez, x - ex)) - ui.braco.ombro;
+    rel = ((rel + 540) % 360) - 180;
+    ui.braco.cotovelo = limitar(rel, BRACO.limites.cotovelo);
+  }
+  mudouBraco();
+}
+
+lat.canvas.addEventListener("pointerdown", (ev) => {
+  const p = pontoNoCanvas(lat.canvas, ev);
+  lat.arrastando = ui.cinematica === "inversa" ? "alvo" : eloSobOMouse(p);
+  if (!lat.arrastando) return;
+  lat.canvas.setPointerCapture(ev.pointerId);
+  moverLateral(p);
+});
+lat.canvas.addEventListener("pointermove", (ev) => {
+  const p = pontoNoCanvas(lat.canvas, ev);
+  if (lat.arrastando) return moverLateral(p);
+  lat.canvas.style.cursor = ui.cinematica === "inversa" ? "crosshair" : eloSobOMouse(p) ? "grab" : "default";
+});
+const soltarLateral = () => {
+  lat.arrastando = null;
+  desenharLateral();
+};
+lat.canvas.addEventListener("pointerup", soltarLateral);
+lat.canvas.addEventListener("pointercancel", soltarLateral);
+
+document.querySelectorAll("[data-cin]").forEach((b) =>
+  b.addEventListener("click", () => {
+    ui.cinematica = b.dataset.cin;
+    document.querySelectorAll("[data-cin]").forEach((x) => x.classList.toggle("ativo", x === b));
+    $("dica-braco").textContent =
+      ui.cinematica === "inversa"
+        ? "Clique ou arraste para posicionar o alvo da ponta"
+        : "Arraste o elo 1 (ombro) ou o elo 2 (cotovelo)";
+    if (ui.cinematica === "inversa" && !ui.alvo) {
+      ui.alvo = { x: BRACO.L1_cm * 0.9, z: 0 };
+    }
+    mudouBraco(false);
+  })
+);
+
+// ------------------------------------------------------------------------- braço: vista de cima
+const topo = { canvas: $("c-topo"), arrastando: false };
+topo.tela = prepararCanvas(topo.canvas, desenharTopo);
+
+function geometriaTopo() {
+  const w = topo.tela.largura(), h = topo.tela.altura();
+  const r = Math.min(w / 2 - 16, h - 28);
+  return { w, h, r, c: [w / 2, h - 14] };
+}
+
+function desenharTopo() {
+  const { ctx } = topo.tela;
+  const { w, h, r, c } = geometriaTopo();
+  ctx.clearRect(0, 0, w, h);
+  ctx.strokeStyle = cor("--grade");
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(...c, r, Math.PI, 2 * Math.PI); ctx.lineTo(c[0] - r, c[1]); ctx.stroke();
+  ctx.fillStyle = cor("--texto-2");
+  ctx.font = "10px " + cor("--mono");
+  for (const g of [0, 45, 90, 135, 180]) {
+    const a = rad(g);
+    const [x, y] = [c[0] + (r + 2) * Math.cos(a), c[1] - (r + 2) * Math.sin(a)];
+    ctx.textAlign = g < 90 ? "left" : g > 90 ? "right" : "center";
+    ctx.fillText(`${g}°`, x, y - 3);
+  }
+  ctx.fillStyle = cor("--borda");
+  ctx.fillRect(c[0] - 18, c[1] - 10, 36, 20); // chassi
+  const a = rad(ui.braco.base);
+  const fim = [c[0] + r * 0.82 * Math.cos(a), c[1] - r * 0.82 * Math.sin(a)];
+  ctx.strokeStyle = topo.arrastando ? cor("--destaque") : cor("--texto-2");
+  ctx.lineWidth = 7;
+  ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(...c); ctx.lineTo(...fim); ctx.stroke();
+  ctx.fillStyle = cor("--destaque");
+  ctx.beginPath(); ctx.arc(...fim, 8, 0, 2 * Math.PI); ctx.fill();
+}
+
+function moverTopo(p) {
+  const { c } = geometriaTopo();
+  let g = graus(Math.atan2(c[1] - p[1], p[0] - c[0]));
+  if (g < -90) g = 180; // abaixo da linha da base, à esquerda
+  else if (g < 0) g = 0;
+  ui.braco.base = limitar(g, BRACO.limites.base);
+  mudouBraco();
+}
+topo.canvas.addEventListener("pointerdown", (ev) => {
+  topo.arrastando = true;
+  topo.canvas.setPointerCapture(ev.pointerId);
+  moverTopo(pontoNoCanvas(topo.canvas, ev));
+});
+topo.canvas.addEventListener("pointermove", (ev) => topo.arrastando && moverTopo(pontoNoCanvas(topo.canvas, ev)));
+topo.canvas.addEventListener("pointerup", () => { topo.arrastando = false; desenharTopo(); });
+topo.canvas.style.cursor = "grab";
+
+// ---------------------------------------------------------------------- braço: garra e envio
+$("rng-garra").addEventListener("input", (e) => {
+  ui.braco.garra = Number(e.target.value);
+  mudouBraco();
+});
+$("sel-ferramenta").addEventListener("change", (e) => {
+  ui.braco.ferramenta = e.target.value;
+  $("rng-garra").disabled = ui.braco.ferramenta === "vassoura";
+  mudouBraco();
+});
+$("btn-recolher").addEventListener("click", () => {
+  ui.braco.ombro = 110;
+  ui.braco.cotovelo = -140;
+  mudouBraco();
+});
+$("btn-enviar-braco").addEventListener("click", () => enviarBraco(true));
+
+function atualizarLeituras() {
+  const b = ui.braco;
+  $("l-base").textContent = `${fmt(b.base)}°`;
+  $("l-ombro").textContent = `${fmt(b.ombro)}°`;
+  $("l-cotovelo").textContent = `${fmt(b.cotovelo)}°`;
+  $("l-garra").textContent = b.ferramenta === "vassoura" ? "—" : `${b.garra}%`;
+  const p = cinematicaDireta(b.ombro, b.cotovelo);
+  $("l-ponta").textContent = p ? `x ${fmt(p.x_cm, 1)} · z ${fmt(p.z_cm, 1)} cm` : "— (FK pendente)";
+  if (ui.cinematica === "inversa" && ui.alvo) {
+    const sol = cinematicaInversa(ui.alvo.x, ui.alvo.z);
+    $("l-alvo").textContent = `x ${fmt(ui.alvo.x, 1)} · z ${fmt(ui.alvo.z, 1)} cm${sol ? "" : " (IK pendente)"}`;
+  } else {
+    $("l-alvo").textContent = "—";
+  }
+}
+
+let ultimoEnvio = 0, envioPendente = null;
+function mudouBraco(enviarAgora = true) {
+  desenharLateral();
+  desenharTopo();
+  atualizarLeituras();
+  if (!enviarAgora || !$("chk-envio").checked) return;
+  // no máximo 10 comandos por segundo enquanto arrasta; o último sempre é enviado
+  const espera = 100 - (performance.now() - ultimoEnvio);
+  clearTimeout(envioPendente);
+  if (espera <= 0) enviarBraco();
+  else envioPendente = setTimeout(enviarBraco, espera);
+}
+
+function enviarBraco(explicito = false) {
+  if (ui.modo !== "MANUAL" || ui.estop) {
+    if (explicito) aviso("O braço só é comandado no modo Manual");
+    return;
+  }
+  ultimoEnvio = performance.now();
+  const b = ui.braco;
+  enviar({
+    tipo: "braco",
+    base: Math.round(b.base), ombro: Math.round(b.ombro), cotovelo: Math.round(b.cotovelo),
+    garra: b.garra, ferramenta: b.ferramenta, cinematica: ui.cinematica,
+    alvo: ui.cinematica === "inversa" && ui.alvo ? { x_cm: +ui.alvo.x.toFixed(1), z_cm: +ui.alvo.z.toFixed(1) } : null,
+  });
+}
+atualizarLeituras();
+
+// ------------------------------------------------------------------------------------ condução
+const teclas = new Set();
+const MAPA_TECLAS = { w: "frente", arrowup: "frente", s: "re", arrowdown: "re", a: "esq", arrowleft: "esq", d: "dir", arrowright: "dir" };
+let ultimoCmd = { v: 0, w: 0 };
+
+function comandoConducao() {
+  const vmax = Number($("rng-vmax").value) / 100; // m/s
+  const v = (teclas.has("frente") ? vmax : 0) - (teclas.has("re") ? vmax : 0);
+  const w = ((teclas.has("esq") ? 1 : 0) - (teclas.has("dir") ? 1 : 0)) * vmax * 6; // rad/s
+  return { v: +v.toFixed(3), w: +w.toFixed(3) };
+}
+
+function atualizarPad() {
+  document.querySelectorAll("[data-dir]").forEach((b) => b.classList.toggle("pressionado", teclas.has(b.dataset.dir)));
+  const c = comandoConducao();
+  $("l-cmd").textContent = `v ${(c.v * 100).toFixed(0)} cm/s · ω ${c.w.toFixed(2)} rad/s`;
+}
+
+// enquanto houver tecla apertada, reenvia a 10 Hz (o robô para sozinho se o comando sumir)
+setInterval(() => {
+  if (ui.modo !== "MANUAL" || ui.estop) {
+    teclas.clear();
+    atualizarPad();
+    return;
+  }
+  const c = comandoConducao();
+  const parado = !c.v && !c.w;
+  if (parado && !ultimoCmd.v && !ultimoCmd.w) return;
+  enviar({ tipo: "conducao", ...c });
+  ultimoCmd = c;
+}, 100);
+
+const digitando = (ev) => ["INPUT", "SELECT", "TEXTAREA"].includes(ev.target.tagName) && ev.target.type !== "range";
+window.addEventListener("keydown", (ev) => {
+  if (digitando(ev)) return;
+  if (ev.code === "Space") {
+    ev.preventDefault();
+    if (!ui.estop) enviar({ tipo: "estop", ativo: true }); // espaço só aciona; liberar é pelo botão
+    return;
+  }
+  const dir = MAPA_TECLAS[ev.key.toLowerCase()];
+  if (!dir) return;
+  ev.preventDefault();
+  if (ui.modo !== "MANUAL" || ui.estop) return;
+  teclas.add(dir);
+  atualizarPad();
+});
+window.addEventListener("keyup", (ev) => {
+  const dir = MAPA_TECLAS[ev.key.toLowerCase()];
+  if (dir) { teclas.delete(dir); atualizarPad(); }
+});
+window.addEventListener("blur", () => { teclas.clear(); atualizarPad(); });
+
+document.querySelectorAll("[data-dir]").forEach((b) => {
+  const soltar = () => { teclas.delete(b.dataset.dir); atualizarPad(); };
+  b.addEventListener("pointerdown", (ev) => {
+    if (ui.modo !== "MANUAL" || ui.estop) return;
+    b.setPointerCapture(ev.pointerId);
+    teclas.add(b.dataset.dir);
+    atualizarPad();
+  });
+  b.addEventListener("pointerup", soltar);
+  b.addEventListener("pointercancel", soltar);
+});
+$("rng-vmax").addEventListener("input", (e) => {
+  $("l-vmax").textContent = `${e.target.value} cm/s`;
+  atualizarPad();
+});
+atualizarPad();

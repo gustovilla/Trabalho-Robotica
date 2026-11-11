@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoboCatch GS</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="topo">
+  <div class="marca">
+    <span class="logo">RC</span>
+    <div><strong>RoboCatch</strong><small>Ground station</small></div>
+  </div>
+
+  <div class="selos">
+    <span id="selo-servidor" class="selo">Servidor</span>
+    <span id="selo-mqtt" class="selo">MQTT</span>
+    <span id="selo-simulado" class="selo aviso" hidden>Dados simulados</span>
+  </div>
+
+  <div class="modos" role="group" aria-label="Modo de operação">
+    <button data-modo="ESPERA">Espera</button>
+    <button data-modo="AUTONOMO">Autônomo</button>
+    <button data-modo="MANUAL">Manual</button>
+    <button data-modo="TROCA_FERRAMENTA">Troca de ferramenta</button>
+  </div>
+
+  <div class="cronometro">
+    <span id="tempo">4:00</span>
+    <button id="btn-tempo" title="Iniciar/pausar a tentativa">Iniciar</button>
+    <button id="btn-tempo-zerar" class="discreto" title="Voltar para 4:00">↺</button>
+  </div>
+
+  <button id="btn-estop" class="estop" title="Parada de emergência (barra de espaço)">PARAR</button>
+</header>
+
+<main class="painel">
+  <!-- ======================================================= vídeos -->
+  <section class="bloco videos">
+    <div class="bloco-topo">
+      <h2>Vídeo</h2>
+      <div class="ferramentas">
+        <label>Colunas
+          <select id="sel-colunas">
+            <option value="auto">auto</option><option>1</option><option>2</option><option>3</option>
+          </select>
+        </label>
+        <button id="btn-videos" class="discreto">Atualizar fontes</button>
+      </div>
+    </div>
+    <div id="grade-videos" class="grade-videos"></div>
+    <p class="dica">Clique num vídeo para ampliar · duplo clique para tela cheia</p>
+  </section>
+
+  <!-- ======================================================= telemetria -->
+  <section class="bloco telemetria">
+    <div class="bloco-topo">
+      <h2>Telemetria</h2>
+      <span id="estado-fsm" class="estado">—</span>
+    </div>
+
+    <div class="cartoes">
+      <div class="cartao"><span>Bateria</span><b id="t-bat-v">—</b><small id="t-bat-pct">—</small>
+        <div class="barra"><i id="t-bat-barra"></i></div></div>
+      <div class="cartao"><span>Corrente</span><b id="t-bat-a">—</b><small>entrada 3S</small></div>
+      <div class="cartao"><span>Distância ToF</span><b id="t-tof">—</b><small>sensor frontal</small></div>
+      <div class="cartao"><span>Rumo (yaw)</span><b id="t-yaw">—</b><small id="t-giro">—</small></div>
+      <div class="cartao"><span>Roda esq.</span><b id="t-esq">—</b><small>cm/s</small></div>
+      <div class="cartao"><span>Roda dir.</span><b id="t-dir">—</b><small>cm/s</small></div>
+      <div class="cartao"><span>Link</span><b id="t-lat">—</b><small id="t-link">—</small></div>
+      <div class="cartao"><span>Raspberry Pi</span><b id="t-pi-temp">—</b><small id="t-pi-cpu">—</small></div>
+    </div>
+
+    <div class="graficos">
+      <figure><figcaption>Tensão da bateria (V) · 30 s</figcaption><canvas id="g-bat"></canvas></figure>
+      <figure><figcaption>Distância ToF (mm) · 30 s</figcaption><canvas id="g-tof"></canvas></figure>
+      <figure><figcaption>Velocidade das rodas (cm/s) · 30 s</figcaption><canvas id="g-rodas"></canvas>
+        <div class="legenda"><i class="l-esq"></i>esquerda <i class="l-dir"></i>direita</div></figure>
+    </div>
+
+    <figure class="arena">
+      <figcaption>Arena 2 × 2 m · pose estimada <span id="t-pose" class="mono"></span></figcaption>
+      <canvas id="mapa"></canvas>
+    </figure>
+  </section>
+
+  <!-- ======================================================= braço -->
+  <section class="bloco braco">
+    <div class="bloco-topo">
+      <h2>Braço e ferramenta</h2>
+      <div class="abas" role="tablist">
+        <button data-cin="direta" class="ativo">Cinemática direta</button>
+        <button data-cin="inversa">Cinemática inversa</button>
+      </div>
+    </div>
+
+    <div class="braco-corpo">
+      <figure class="vista-lateral">
+        <figcaption id="dica-braco">Arraste o elo 1 (ombro) ou o elo 2 (cotovelo)</figcaption>
+        <canvas id="c-lateral"></canvas>
+      </figure>
+
+      <div class="braco-lado">
+        <figure class="vista-topo">
+          <figcaption>Base giratória (vista de cima)</figcaption>
+          <canvas id="c-topo"></canvas>
+        </figure>
+
+        <dl class="leituras mono">
+          <dt>Base</dt><dd id="l-base">—</dd>
+          <dt>Ombro</dt><dd id="l-ombro">—</dd>
+          <dt>Cotovelo</dt><dd id="l-cotovelo">—</dd>
+          <dt>Ponta</dt><dd id="l-ponta">—</dd>
+          <dt>Alvo</dt><dd id="l-alvo">—</dd>
+        </dl>
+
+        <label class="campo">Ferramenta
+          <select id="sel-ferramenta">
+            <option value="pinca_1">Pinça 1</option>
+            <option value="pinca_2">Pinça 2</option>
+            <option value="vassoura">Vassoura</option>
+          </select>
+        </label>
+        <label class="campo">Garra <span id="l-garra" class="mono">0%</span>
+          <input id="rng-garra" type="range" min="0" max="100" value="0">
+          <small class="extremos"><span>aberta</span><span>fechada</span></small>
+        </label>
+        <div class="linha-botoes">
+          <button id="btn-recolher" class="discreto">Recolher</button>
+          <label class="check"><input id="chk-envio" type="checkbox" checked> Enviar ao mover</label>
+          <button id="btn-enviar-braco">Enviar</button>
+        </div>
+      </div>
+    </div>
+    <div class="trava" id="trava-braco"><span>Disponível no modo <b>Manual</b></span></div>
+  </section>
+
+  <!-- ======================================================= condução -->
+  <section class="bloco conducao">
+    <div class="bloco-topo"><h2>Condução manual</h2></div>
+    <div class="pad">
+      <button data-dir="frente" style="grid-area:f">▲<small>W</small></button>
+      <button data-dir="esq" style="grid-area:e">◀<small>A</small></button>
+      <button data-dir="re" style="grid-area:r">▼<small>S</small></button>
+      <button data-dir="dir" style="grid-area:d">▶<small>D</small></button>
+    </div>
+    <label class="campo">Velocidade máxima <span id="l-vmax" class="mono">15 cm/s</span>
+      <input id="rng-vmax" type="range" min="5" max="40" value="15">
+    </label>
+    <p class="mono pequeno">Comando: <span id="l-cmd">v 0 · ω 0</span></p>
+    <p class="dica">Segure as teclas ou os botões. Ao soltar, o robô para.</p>
+    <div class="trava" id="trava-conducao"><span>Disponível no modo <b>Manual</b></span></div>
+  </section>
+</main>
+
+<div id="aviso" class="aviso-flutuante" hidden></div>
+</body>
+</html>

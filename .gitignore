@@ -1,0 +1,50 @@
+# ---------------------------------------------------------------- credenciais e dados locais
+# IP e senha do Raspberry Pi: nunca versionar
+ip raspberry.txt
+*senha*
+*password*
+*.env
+.env*
+# senhas do Mosquitto (mosquitto_passwd)
+senhas.txt
+mosquitto.db
+
+# ---------------------------------------------------------------- Python
+.venv*/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# ---------------------------------------------------------------- YOLO / visão
+# resultados de treino e validação gerados pelo ultralytics
+runs/
+# pesos pré-treinados oficiais (o ultralytics baixa sozinho quando precisa)
+yolo26*.pt
+yolo11*.pt
+yolov8*.pt
+# modelos exportados (regenerar com model.export)
+*_ncnn_model/
+*.onnx
+*.engine
+*.tflite
+# imagens de saída dos testes
+saida_*.jpg
+saida_*.png
+
+# ---------------------------------------------------------------- Arduino / AVR
+build/
+*.elf
+*.o
+eco.hex
+
+# ---------------------------------------------------------------- editores e sistema
+.claude/settings.local.json
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store

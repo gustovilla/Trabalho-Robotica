@@ -1,0 +1,8 @@
+# Broker MQTT de teste no PC da base (amqtt). Uso: amqtt -c broker.yaml
+listeners:
+  default:
+    type: tcp
+    bind: 0.0.0.0:1883
+plugins:
+  amqtt.plugins.authentication.AnonymousAuthPlugin:
+    allow_anonymous: true

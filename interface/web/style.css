@@ -1,0 +1,184 @@
+:root {
+  --fundo: #0f1216;
+  --painel: #171b21;
+  --painel-2: #1e232b;
+  --borda: #2a313b;
+  --texto: #e6e9ee;
+  --texto-2: #9aa4b2;
+  --destaque: #3d8bfd;
+  --ok: #2fbf71;
+  --alerta: #f2b134;
+  --perigo: #e5484d;
+  --esq: #3d8bfd;
+  --dir: #f2b134;
+  --zona: #2fbf71;
+  --grade: #252b34;
+  --raio: 10px;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--fundo);
+  color: var(--texto);
+  font: 14px/1.4 system-ui, "Segoe UI", Roboto, sans-serif;
+}
+button, select, input { font: inherit; color: inherit; }
+button {
+  background: var(--painel-2);
+  border: 1px solid var(--borda);
+  border-radius: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+button:hover { border-color: var(--texto-2); }
+button.discreto { background: transparent; }
+button.ativo { background: var(--destaque); border-color: var(--destaque); color: #fff; }
+select { background: var(--painel-2); border: 1px solid var(--borda); border-radius: 6px; padding: 4px 6px; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pequeno { font-size: 12px; }
+.dica { color: var(--texto-2); font-size: 12px; margin: 8px 0 0; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--texto-2); margin: 0; }
+
+/* ------------------------------------------------------------------ topo */
+.topo {
+  position: sticky; top: 0; z-index: 10;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+  padding: 10px 16px;
+  background: var(--painel);
+  border-bottom: 1px solid var(--borda);
+}
+.marca { display: flex; align-items: center; gap: 10px; }
+.marca small { display: block; color: var(--texto-2); font-size: 11px; }
+.logo {
+  display: grid; place-items: center; width: 34px; height: 34px;
+  border-radius: 8px; background: var(--destaque); color: #fff; font-weight: 700;
+}
+.selos { display: flex; gap: 6px; flex-wrap: wrap; }
+.selo {
+  font-size: 11px; padding: 3px 8px; border-radius: 99px;
+  border: 1px solid var(--borda); color: var(--texto-2);
+}
+.selo::before { content: "●"; margin-right: 5px; color: var(--perigo); }
+.selo.on::before { color: var(--ok); }
+.selo.aviso { border-color: var(--alerta); color: var(--alerta); }
+.selo.aviso::before { color: var(--alerta); }
+.modos { display: flex; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+.cronometro { display: flex; align-items: center; gap: 6px; }
+#tempo { font: 600 22px var(--mono); min-width: 64px; text-align: right; }
+#tempo.acabando { color: var(--alerta); }
+#tempo.fim { color: var(--perigo); }
+.estop {
+  background: var(--perigo); border-color: var(--perigo); color: #fff;
+  font-weight: 800; letter-spacing: .06em; padding: 10px 18px; border-radius: 10px;
+}
+.estop.ativo { background: #fff; color: var(--perigo); animation: pisca 1s steps(2) infinite; }
+@keyframes pisca { 50% { box-shadow: 0 0 0 4px var(--perigo); } }
+
+/* ------------------------------------------------------------------ painel */
+.painel {
+  display: grid; gap: 12px; padding: 12px;
+  grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr);
+  grid-template-areas: "videos telemetria" "braco telemetria" "braco conducao";
+}
+.bloco {
+  position: relative;
+  background: var(--painel); border: 1px solid var(--borda); border-radius: var(--raio);
+  padding: 12px; min-width: 0;
+}
+.bloco-topo { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+.ferramentas { display: flex; gap: 8px; align-items: center; color: var(--texto-2); font-size: 12px; }
+.videos { grid-area: videos; }
+.telemetria { grid-area: telemetria; }
+.braco { grid-area: braco; }
+.conducao { grid-area: conducao; }
+figure { margin: 0; }
+figcaption { color: var(--texto-2); font-size: 12px; margin-bottom: 4px; }
+
+/* ------------------------------------------------------------------ vídeos */
+.grade-videos { display: grid; gap: 8px; grid-template-columns: repeat(var(--colunas, 2), minmax(0, 1fr)); }
+.video {
+  position: relative; background: #000; border-radius: 8px; overflow: hidden;
+  aspect-ratio: 4 / 3; cursor: zoom-in; border: 1px solid var(--borda);
+}
+.video img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.video .rotulo, .video .info {
+  position: absolute; left: 8px; padding: 2px 8px; border-radius: 6px;
+  background: rgba(0, 0, 0, .6); font-size: 12px;
+}
+.video .rotulo { top: 8px; font-weight: 600; }
+.video .info { bottom: 8px; font-family: var(--mono); color: var(--texto-2); }
+.video .info.off { color: var(--perigo); }
+.video.ampliado { grid-column: 1 / -1; cursor: zoom-out; }
+
+/* ------------------------------------------------------------------ telemetria */
+.estado { font: 600 12px var(--mono); padding: 3px 10px; border-radius: 99px; background: var(--painel-2); border: 1px solid var(--borda); }
+.estado.falha { background: var(--perigo); border-color: var(--perigo); color: #fff; }
+.cartoes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.cartao { background: var(--painel-2); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+.cartao span { display: block; color: var(--texto-2); font-size: 11px; }
+.cartao b { display: block; font: 600 20px var(--mono); font-variant-numeric: tabular-nums; }
+.cartao small { color: var(--texto-2); font-size: 11px; }
+.cartao b.alerta { color: var(--alerta); }
+.cartao b.perigo { color: var(--perigo); }
+.barra { height: 4px; background: var(--grade); border-radius: 4px; margin-top: 6px; overflow: hidden; }
+.barra i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .3s; }
+.graficos { display: grid; gap: 10px; margin-top: 12px; }
+.graficos canvas { width: 100%; height: 64px; display: block; background: var(--painel-2); border-radius: 6px; }
+.legenda { font-size: 11px; color: var(--texto-2); margin-top: 3px; }
+.legenda i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin: 0 4px 0 8px; }
+.legenda i:first-child { margin-left: 0; }
+.l-esq { background: var(--esq); }
+.l-dir { background: var(--dir); }
+.arena { margin-top: 12px; }
+.arena canvas { width: 100%; aspect-ratio: 1; display: block; max-width: 360px; margin: 0 auto; }
+
+/* ------------------------------------------------------------------ braço */
+.abas { display: flex; gap: 4px; }
+.braco-corpo { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(220px, 1fr); gap: 12px; }
+.vista-lateral canvas { width: 100%; aspect-ratio: 4 / 3; display: block; background: var(--painel-2); border-radius: 8px; touch-action: none; }
+.vista-topo canvas { width: 100%; aspect-ratio: 2 / 1.1; display: block; background: var(--painel-2); border-radius: 8px; touch-action: none; }
+.braco-lado { display: flex; flex-direction: column; gap: 10px; }
+.leituras { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0; font-size: 13px; }
+.leituras dt { color: var(--texto-2); }
+.leituras dd { margin: 0; text-align: right; }
+.campo { display: grid; gap: 4px; color: var(--texto-2); font-size: 12px; }
+.campo input[type=range] { width: 100%; accent-color: var(--destaque); }
+.extremos { display: flex; justify-content: space-between; font-size: 11px; }
+.linha-botoes { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.check { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--texto-2); margin-right: auto; }
+
+/* ------------------------------------------------------------------ condução */
+.pad {
+  display: grid; gap: 6px; width: 200px; margin: 4px auto 12px;
+  grid-template-areas: ". f ." "e r d"; grid-template-columns: repeat(3, 1fr);
+}
+.pad button { aspect-ratio: 1; font-size: 20px; display: grid; place-items: center; user-select: none; touch-action: none; }
+.pad button small { font-size: 10px; color: var(--texto-2); }
+.pad button.pressionado { background: var(--destaque); border-color: var(--destaque); }
+
+/* ------------------------------------------------------------------ travas e avisos */
+.trava {
+  position: absolute; inset: 0; border-radius: var(--raio);
+  display: grid; place-items: center;
+  background: rgba(15, 18, 22, .55); backdrop-filter: blur(1px);
+  color: var(--texto-2); font-size: 13px;
+}
+.trava span { background: var(--painel); border: 1px solid var(--borda); padding: 8px 14px; border-radius: 8px; }
+.trava[hidden] { display: none; }
+.aviso-flutuante {
+  position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 20;
+  background: var(--painel-2); border: 1px solid var(--borda); padding: 8px 16px; border-radius: 8px;
+}
+
+@media (max-width: 1100px) {
+  .painel { grid-template-columns: minmax(0, 1fr); grid-template-areas: "videos" "telemetria" "braco" "conducao"; }
+}
+@media (max-width: 640px) {
+  .painel { padding: 8px; }
+  .braco-corpo { grid-template-columns: minmax(0, 1fr); }
+  .grade-videos { grid-template-columns: minmax(0, 1fr) !important; }
+  .modos { margin-left: 0; }
+}
