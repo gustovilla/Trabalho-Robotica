@@ -1,0 +1,21 @@
+# Dependências Python do projeto RoboCatch.
+# Instalar (PC da base ou Raspberry Pi):
+#   python -m venv .venv-base
+#   .venv-base\Scripts\python.exe -m pip install -r requirements.txt     (Windows)
+#   .venv-base/bin/python -m pip install -r requirements.txt             (Linux / Pi)
+# Versões mínimas = as testadas no PC (Windows, Python 3.11) e no Raspberry Pi 3 (Python 3.10).
+
+# visão computacional
+opencv-python>=5.0
+numpy>=2.2
+ultralytics>=8.4          # instala o torch/torchvision (CPU); para GPU, instalar o torch com CUDA antes
+pupil-apriltags>=1.0.4
+ncnn>=1.0.20261020        # inferência dos modelos exportados para NCNN (usado no Pi)
+pillow>=12.3
+
+# comunicação
+paho-mqtt>=2.1            # cliente MQTT (Pi e base)
+pyserial>=3.5             # serial Raspberry Pi <-> Arduino
+
+# só para testes locais na base: broker MQTT em Python (na operação real usar o Mosquitto)
+amqtt>=0.12
