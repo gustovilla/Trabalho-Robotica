@@ -56,6 +56,9 @@ ap.add_argument("--yolo-imgsz", type=int, default=640, help="tamanho de entrada 
 ap.add_argument("--competicao", metavar="HOST",
                 help="enviar as detecções ao broker da competição (ex.: 192.168.1.154), no tópico rover/<id>/detection")
 ap.add_argument("--equipe", default="rover01", help="ID da equipe no servidor da competição")
+ap.add_argument("--publicar-video", metavar="ID",
+                help="publicar no servidor da competição (WHIP, rover/<equipe>) o vídeo deste id COM as caixas "
+                     "do YOLO; recodifica no padrão do contrato. Não rode o relay_whip.py junto (mesmo caminho)")
 ap.add_argument("--envio-auto", action="store_true",
                 help="mandar ao juiz sozinho quando a detecção se firmar; sem isso, só pelo botão Enviar "
                      "(em 18/11 o modelo viu 'anel_haste_base' 0,84 numa parede e isso foi ao juiz)")
@@ -99,6 +102,7 @@ class FonteVideo(threading.Thread):
         with self.novo:
             self.jpeg = buf.tobytes()
             self.frame = frame
+            self.visivel = visivel  # com as caixas do YOLO (o que vai ao servidor com --publicar-video)
             self.quadro_n += 1
             self.novo.notify_all()
 
@@ -445,6 +449,62 @@ class EnvioJuiz:
 
 
 envio_juiz = None  # criado só depois que a porta HTTP for reservada (ver __main__)
+
+
+class PublicadorVideo(threading.Thread):
+    """Publica no servidor da competição o vídeo de uma fonte com as caixas do YOLO desenhadas.
+
+    Como as caixas mudam a imagem, o vídeo é recodificado (comunicacao/whip.py, padrão §4.1) em vez de
+    repassado como faz o relay_whip.py. Cada quadro novo da fonte vira um pacote H.264 na hora.
+    """
+
+    def __init__(self, fonte, host, equipe):
+        super().__init__(daemon=True)
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "comunicacao"))
+        from competicao_mqtt import ler_senha
+        from whip import CodificadorContrato, TrilhaPacotes, publicar_whip
+
+        self.fonte, self.equipe, self.senha = fonte, equipe, ler_senha()
+        self.url = f"http://{host}:8889/rover/{equipe}/whip"
+        self.CodificadorContrato, self.TrilhaPacotes, self.publicar_whip = CodificadorContrato, TrilhaPacotes, publicar_whip
+        self.trilha = None
+        self.estado = "conectando"
+
+    def _criar_trilha(self):
+        self.trilha = self.TrilhaPacotes()
+        self.codificador = self.CodificadorContrato()  # recomeça com keyframe a cada sessão
+        self.t0 = time.monotonic()
+        return self.trilha
+
+    def _avisar(self, msg):
+        self.estado = msg
+        print(msg, flush=True)
+
+    def _codificar(self):
+        visto = -1
+        while True:
+            with self.fonte.novo:
+                self.fonte.novo.wait_for(lambda: self.fonte.quadro_n != visto, timeout=2)
+                img, visto = getattr(self.fonte, "visivel", None), self.fonte.quadro_n
+            trilha = self.trilha
+            if img is None or trilha is None or trilha.readyState != "live":
+                continue
+            try:
+                for p in self.codificador.codificar(img, int((time.monotonic() - self.t0) * 90000)):
+                    trilha.colocar(p)
+            except Exception as e:
+                print(f"WHIP: erro ao codificar ({e})", flush=True)
+
+    def run(self):
+        import asyncio
+
+        threading.Thread(target=self._codificar, daemon=True).start()
+        asyncio.run(self.publicar_whip(self._criar_trilha, self.url, self.equipe, self.senha, self._avisar))
+
+
+publicador_video = None
 
 fontes = {}
 for i, item in enumerate(args.video or ["Câmera frontal (teste)=teste", "Câmera satélite (teste)=teste2"]):
@@ -811,6 +871,12 @@ if __name__ == "__main__":
     if args.competicao:
         envio_juiz = EnvioJuiz(args.competicao, args.equipe)
         print(f"juiz: detecções para {args.competicao} ({'automático' if args.envio_auto else 'só pelo botão Enviar'})")
+    if args.publicar_video:
+        if not args.competicao or args.publicar_video not in fontes:
+            raise SystemExit("--publicar-video precisa de --competicao e de um id de vídeo existente")
+        publicador_video = PublicadorVideo(fontes[args.publicar_video], args.competicao, args.equipe)
+        publicador_video.start()
+        print(f"vídeo '{fontes[args.publicar_video].nome}' com as caixas do YOLO -> servidor da competição")
     print(f"Interface em http://localhost:{args.porta}  |  vídeos: "
           + ", ".join(f"{f.nome} <- {f.fonte}" for f in fontes.values())
           + (f"  |  TESTE serial: {args.serial}" if ponte else ""))

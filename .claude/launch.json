@@ -16,7 +16,7 @@
     {
       "name": "interface-arena",
       "runtimeExecutable": ".venv-base/Scripts/python.exe",
-      "runtimeArgs": ["-u", "interface/servidor.py", "--video", "Raspberry Pi (frontal)=udp://127.0.0.1:5001", "--video", "Arena (servidor)=whep://192.168.1.154:8889/arena/whep", "--foto-remota", "0=http://192.168.1.159:8090/foto", "--yolo", "weights_yolo_s.pt", "--competicao", "192.168.1.154", "--mqtt", "127.0.0.1"],
+      "runtimeArgs": ["-u", "interface/servidor.py", "--video", "Raspberry Pi (frontal)=udp://0.0.0.0:5000", "--video", "Arena (servidor)=whep://192.168.1.154:8889/arena/whep", "--foto-remota", "0=http://192.168.1.159:8090/foto", "--yolo", "weights_yolo_s.pt", "--competicao", "192.168.1.154", "--publicar-video", "0", "--mqtt", "127.0.0.1"],
       "port": 8080
     }
   ]
