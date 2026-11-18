@@ -17,6 +17,8 @@ av>=14.2                  # recebe o vídeo do robô com baixo atraso (o OpenCV 
 # comunicação
 paho-mqtt>=2.1            # cliente MQTT (Pi e base)
 pyserial>=3.5             # serial Raspberry Pi <-> Arduino
+aiortc>=1.16              # WebRTC: vídeo do robô para o servidor (WHIP) e câmera da arena (WHEP)
+aiohttp>=3.14             # sinalização WHIP/WHEP (HTTP)
 
 # só para testes locais na base: broker MQTT em Python (na operação real usar o Mosquitto)
 amqtt>=0.12

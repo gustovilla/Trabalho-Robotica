@@ -102,6 +102,9 @@ class FonteVideo(threading.Thread):
         if self.fonte.startswith("teste"):
             self.rodar_teste()
             return
+        if self.fonte.startswith("whep://"):
+            self.rodar_whep()
+            return
         if "://" in self.fonte:
             self.rodar_rede()
             return
@@ -128,6 +131,74 @@ class FonteVideo(threading.Thread):
             self.status = "sem sinal"
             self.fps = 0
             time.sleep(1)
+
+    def rodar_whep(self):
+        """Vídeo WebRTC por WHEP (ex.: câmera da arena no servidor da competição, contrato §4.4).
+
+        Fonte no formato whep://IP:8889/arena/whep (vira http://...). Reconecta sozinho.
+        """
+        import asyncio
+
+        import aiohttp
+        from aiortc import RTCPeerConnection, RTCSessionDescription
+
+        url = "http://" + self.fonte[len("whep://"):]
+
+        async def sessao():
+            pc = RTCPeerConnection()
+            pc.addTransceiver("video", direction="recvonly")
+            recebendo = asyncio.Event()
+            fim = asyncio.Event()
+
+            @pc.on("track")
+            def ao_receber(trilha):
+                async def ler():
+                    try:
+                        while True:
+                            q = await trilha.recv()
+                            self.status = "ao vivo"
+                            recebendo.set()
+                            self.contar_quadro(q.to_ndarray(format="bgr24"))
+                    except Exception:
+                        fim.set()
+                asyncio.ensure_future(ler())
+
+            @pc.on("connectionstatechange")
+            def ao_mudar():
+                if pc.connectionState in ("failed", "closed", "disconnected"):
+                    fim.set()
+
+            local = None
+            try:
+                await pc.setLocalDescription(await pc.createOffer())
+                async with aiohttp.ClientSession() as s:
+                    async with s.post(url, data=pc.localDescription.sdp,
+                                      headers={"Content-Type": "application/sdp"}) as r:
+                        if r.status != 201:
+                            raise RuntimeError(f"WHEP {r.status}")
+                        resposta, local = await r.text(), r.headers.get("Location")
+                await pc.setRemoteDescription(RTCSessionDescription(resposta, "answer"))
+                self._t_ant, self._n = time.monotonic(), 0
+                await asyncio.wait_for(recebendo.wait(), timeout=10)
+                await fim.wait()
+            finally:
+                await pc.close()
+                if local:  # libera a sessão no servidor
+                    try:
+                        base = url.split("/", 3)
+                        async with aiohttp.ClientSession() as s:
+                            await s.delete(f"{base[0]}//{base[2]}{local}" if local.startswith("/") else local)
+                    except Exception:
+                        pass
+
+        while True:
+            try:
+                asyncio.run(sessao())
+            except Exception:
+                pass
+            self.status = "sem sinal"
+            self.fps = 0
+            time.sleep(2)
 
     def rodar_rede(self):
         """Vídeo de rede (UDP/RTSP/HTTP) pelo PyAV, com o decodificador em uma thread só.

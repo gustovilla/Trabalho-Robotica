@@ -12,6 +12,12 @@
       "runtimeExecutable": ".venv-base/Scripts/python.exe",
       "runtimeArgs": ["-u", "interface/servidor.py", "--video", "Raspberry Pi (frontal)=udp://0.0.0.0:5000", "--video", "Satélite (teste)=teste", "--foto-remota", "0=http://192.168.1.159:8090/foto", "--yolo", "weights_yolo_s.pt", "--mqtt", "127.0.0.1"],
       "port": 8080
+    },
+    {
+      "name": "interface-arena",
+      "runtimeExecutable": ".venv-base/Scripts/python.exe",
+      "runtimeArgs": ["-u", "interface/servidor.py", "--video", "Raspberry Pi (frontal)=udp://127.0.0.1:5001", "--video", "Arena (servidor)=whep://192.168.1.154:8889/arena/whep", "--foto-remota", "0=http://192.168.1.159:8090/foto", "--yolo", "weights_yolo_s.pt", "--mqtt", "127.0.0.1"],
+      "port": 8080
     }
   ]
 }
