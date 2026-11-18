@@ -1,0 +1,9 @@
+{
+  "_comentario": "Classe do nosso YOLO -> nome enviado ao juiz em rover/<id>/detection. Por decisão da equipe vão os nomes do nosso modelo (o contrato lista hiperboloide | argola_pequena | argola_grande | cilindro | exotico). null = não envia.",
+  "anel_com_base": "anel_com_base",
+  "anel_haste_base": "anel_haste_base",
+  "corpo_estreitado": "corpo_estreitado",
+  "pino_haste_base": "pino_haste_base",
+  "placa_oval_furada": "placa_oval_furada",
+  "icosaedro_d20": "icosaedro_d20"
+}

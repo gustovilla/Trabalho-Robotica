@@ -82,9 +82,16 @@
           <input id="rng-conf" type="range" min="5" max="95" value="50"></label>
       </div>
       <table class="tabela-visao">
-        <thead><tr><th>Artefato</th><th>Conf.</th><th>Ângulo</th><th>Pontos</th></tr></thead>
-        <tbody id="v-lista"><tr><td colspan="4" class="vazio">nenhum artefato à vista</td></tr></tbody>
+        <thead><tr><th>Artefato</th><th>Conf.</th><th>Ângulo</th><th>Pontos</th><th id="th-juiz" hidden>Juiz</th></tr></thead>
+        <tbody id="v-lista"><tr><td colspan="5" class="vazio">nenhum artefato à vista</td></tr></tbody>
       </table>
+      <div id="juiz" class="juiz" hidden>
+        <div class="visao-topo">
+          <span><strong>Enviado ao juiz</strong> <span id="j-status" class="selo">—</span></span>
+          <button id="btn-liberar" class="discreto pequeno" title="Permite enviar de novo um tipo já enviado (outro artefato igual, nova rodada)">Liberar reenvio</button>
+        </div>
+        <ul id="j-lista" class="lista-juiz mono pequeno"><li class="vazio">nada enviado ainda</li></ul>
+      </div>
     </div>
 
     <div class="cartoes">

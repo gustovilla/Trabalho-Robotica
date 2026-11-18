@@ -350,7 +350,7 @@ function receberTelemetria(d) {
   rastro.push([d.pose.x_m, d.pose.y_m]);
   if (rastro.length > 600) rastro.shift();
   atualizarInfoVideos(d.videos);
-  atualizarVisao(d.visao);
+  atualizarVisao(d.visao, d.juiz);
 }
 
 // ------------------------------------------------------------------------- reconhecimento (YOLO)
@@ -365,9 +365,72 @@ const ARTEFATOS = {
 };
 let visaoIniciada = false;
 
-function atualizarVisao(v) {
+function atualizarJuiz(j) {
+  $("juiz").hidden = !j;
+  $("th-juiz").hidden = !j;
+  if (!j) return;
+  const st = $("j-status");
+  st.textContent = `${j.host} · ${j.conectado ? "conectado" : "desconectado"}`;
+  st.classList.toggle("on", j.conectado);
+  const lista = $("j-lista");
+  lista.innerHTML = "";
+  if (!j.enviadas.length) {
+    lista.innerHTML = j.auto
+      ? `<li class="vazio">nada enviado ainda · envio automático com conf ≥ ${j.conf_envio.toFixed(2)} em ${j.quadros_envio} inferências seguidas</li>`
+      : `<li class="vazio">nada enviado ainda · envio só pelo botão Enviar de cada artefato</li>`;
+  }
+  for (const e of j.enviadas) {
+    const li = document.createElement("li");
+    li.textContent = `${e.hora}  ${e.artifact}  conf ${e.conf.toFixed(2)}  (${e.modo})`;
+    lista.append(li);
+  }
+}
+
+// coluna "Juiz" de cada detecção: já enviado, progresso do envio automático ou botão para mandar à mão
+function celulaJuiz(d, j) {
+  const td = document.createElement("td");
+  const nome = j.mapa[d.classe];
+  if (!nome) {
+    td.textContent = "—";
+  } else if (j.ja_enviados.includes(nome)) {
+    td.innerHTML = `<span class="ok">✓ enviado</span>`;
+  } else {
+    const b = document.createElement("button");
+    const n = j.progresso[d.classe] ?? 0;
+    b.textContent = j.auto && n ? `Enviar (${n}/${j.quadros_envio})` : "Enviar";
+    b.title = `Mandar "${nome}" ao juiz agora`;
+    b.dataset.classe = d.classe;
+    b.dataset.conf = d.conf;
+    td.append(b);
+  }
+  return td;
+}
+
+async function enviarAoJuiz(classe, conf) {
+  const r = await fetch("/api/visao", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enviar: classe, conf }),
+  }).then((x) => x.json()).catch(() => ({ ok: false, erro: "sem resposta do servidor" }));
+  aviso(r.ok ? `Enviado ao juiz: ${classe} (${conf.toFixed(2)})` : `Não enviado: ${r.erro}`);
+}
+
+// a tabela é refeita 10x por segundo: o "click" se perderia se o botão fosse trocado entre apertar e
+// soltar, então o envio reage ao apertar, num ouvinte só na tabela
+$("v-lista").addEventListener("pointerdown", (ev) => {
+  const b = ev.target.closest("button[data-classe]");
+  if (b) enviarAoJuiz(b.dataset.classe, Number(b.dataset.conf));
+});
+
+$("btn-liberar").addEventListener("click", async () => {
+  if (!confirm("Liberar o reenvio? Os tipos já enviados poderão ser enviados de novo.")) return;
+  await ajustarVisao({ liberar: true });
+});
+
+function atualizarVisao(v, j) {
   $("visao").hidden = !v;
   if (!v) return;
+  atualizarJuiz(j);
   if (!visaoIniciada) {
     // controles começam com o que está no servidor
     $("chk-caixas").checked = v.mostrar;
@@ -381,7 +444,7 @@ function atualizarVisao(v) {
     : `${v.modelo} · ${v.fps} det/s · ${v.ms} ms`;
   const corpo = $("v-lista");
   if (velho || !v.dets.length) {
-    corpo.innerHTML = `<tr><td colspan="4" class="vazio">${velho ? "aguardando vídeo" : "nenhum artefato à vista"}</td></tr>`;
+    corpo.innerHTML = `<tr><td colspan="5" class="vazio">${velho ? "aguardando vídeo" : "nenhum artefato à vista"}</td></tr>`;
     return;
   }
   corpo.innerHTML = "";
@@ -392,6 +455,7 @@ function atualizarVisao(v) {
       <td>${d.ang_deg == null ? "—" : `${d.ang_deg > 0 ? "+" : ""}${d.ang_deg.toFixed(1)}°`}</td><td>${d.pontos ?? "—"}</td>`;
     tr.querySelector(".ponto").style.background = a.cor;
     tr.firstElementChild.append(a.nome);
+    if (j) tr.append(celulaJuiz(d, j));
     corpo.append(tr);
   }
 }

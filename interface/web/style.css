@@ -142,6 +142,12 @@ figcaption { color: var(--texto-2); font-size: 12px; margin-bottom: 4px; }
 .tabela-visao td { padding: 3px 4px; border-top: 1px solid var(--borda); }
 .tabela-visao td:not(:first-child), .tabela-visao th:not(:first-child) { text-align: right; }
 .tabela-visao .vazio { color: var(--texto-2); text-align: left !important; }
+.tabela-visao button { padding: 1px 8px; font-size: 11px; }
+.tabela-visao .ok { color: var(--ok); }
+.juiz { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--borda); }
+.juiz[hidden] { display: none; }
+.lista-juiz { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; }
+.lista-juiz .vazio { color: var(--texto-2); }
 .tabela-visao .ponto { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; }
 .cartoes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .cartao { background: var(--painel-2); border-radius: 8px; padding: 8px 10px; min-width: 0; }

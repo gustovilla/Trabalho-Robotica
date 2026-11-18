@@ -44,19 +44,26 @@ def agora_ms():
 
 
 class ClienteCompeticao:
-    def __init__(self, host, equipe, senha=None, porta=1883, ao_comando=None):
+    """client_id: cada conexão precisa de um próprio (o broker derruba a anterior com o mesmo id), então
+    a ground station usa algo como "rover01-gs" enquanto o agente do robô usa "rover01".
+    anunciar_status: só quem representa o robô publica status/Last Will; um cliente auxiliar (ex.: o que
+    manda as detecções da GS) deve usar False para não marcar o robô como offline ao sair."""
+
+    def __init__(self, host, equipe, senha=None, porta=1883, ao_comando=None, client_id=None, anunciar_status=True):
         self.equipe = equipe
         self.base = f"rover/{equipe}"
         self.ao_comando = ao_comando
+        self.anunciar_status = anunciar_status
         self.conectado = threading.Event()
         self.estado = self.modo = None
         self.detectados = set()  # o contrato proíbe repetir detecção para "tentar" classes
-        self.c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=equipe)
+        self.c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id or equipe)
         if senha:
             self.c.username_pw_set(equipe, senha)
         else:
             self.c.username_pw_set(equipe)
-        self.c.will_set(f"{self.base}/status", "offline", qos=1, retain=True)
+        if anunciar_status:
+            self.c.will_set(f"{self.base}/status", "offline", qos=1, retain=True)
         self.c.on_connect = self._ao_conectar
         self.c.on_disconnect = lambda *a: self.conectado.clear()
         self.c.on_message = self._ao_receber
@@ -68,8 +75,10 @@ class ClienteCompeticao:
         if rc != 0:
             print(f"broker recusou a conexão: {rc}")
             return
-        c.publish(f"{self.base}/status", "online", qos=1, retain=True)
-        c.subscribe(f"{self.base}/cmd/#", qos=1)
+        if self.anunciar_status:
+            c.publish(f"{self.base}/status", "online", qos=1, retain=True)
+        if self.ao_comando:
+            c.subscribe(f"{self.base}/cmd/#", qos=1)
         # ao reconectar, o servidor volta a saber o estado e o modo atuais
         if self.estado:
             self._pub("state", {"state": self.estado}, qos=1, retain=True)
@@ -105,10 +114,12 @@ class ClienteCompeticao:
 
     def publicar_deteccao(self, artefato, conf, tag=None):
         """Uma mensagem por identificação; repetir o mesmo (artefato, tag) é ignorado."""
-        assert artefato in ARTEFATOS, artefato
         chave = (artefato, tag)
         if chave in self.detectados:
             return False
+        if artefato not in ARTEFATOS:
+            # a equipe optou por mandar os nomes do próprio modelo; o contrato lista outros nomes
+            print(f"aviso: '{artefato}' não está na lista do contrato ({', '.join(ARTEFATOS)})", flush=True)
         self.detectados.add(chave)
         dados = {"artifact": artefato, "conf": round(conf, 2)}
         if tag is not None:
@@ -119,8 +130,13 @@ class ClienteCompeticao:
     def publicar_missao(self, tags):
         self._pub("mission", {"tags": tags}, qos=1, retain=True)
 
+    def liberar_deteccoes(self):
+        """Permite enviar de novo artefatos já enviados (ex.: outro artefato do mesmo tipo, nova rodada)."""
+        self.detectados.clear()
+
     def encerrar(self):
-        self.c.publish(f"{self.base}/status", "offline", qos=1, retain=True).wait_for_publish(2)
+        if self.anunciar_status:
+            self.c.publish(f"{self.base}/status", "offline", qos=1, retain=True).wait_for_publish(2)
         self.c.loop_stop()
         self.c.disconnect()
 

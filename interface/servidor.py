@@ -53,6 +53,15 @@ ap.add_argument("--yolo", metavar="PESOS", help="reconhecer os artefatos com est
 ap.add_argument("--yolo-video", default="0", help="id do vídeo em que o YOLO roda")
 ap.add_argument("--yolo-conf", type=float, default=0.5, help="confiança mínima das detecções")
 ap.add_argument("--yolo-imgsz", type=int, default=640, help="tamanho de entrada do YOLO (o modelo foi treinado em 640)")
+ap.add_argument("--competicao", metavar="HOST",
+                help="enviar as detecções ao broker da competição (ex.: 192.168.1.154), no tópico rover/<id>/detection")
+ap.add_argument("--equipe", default="rover01", help="ID da equipe no servidor da competição")
+ap.add_argument("--envio-auto", action="store_true",
+                help="mandar ao juiz sozinho quando a detecção se firmar; sem isso, só pelo botão Enviar "
+                     "(em 18/11 o modelo viu 'anel_haste_base' 0,84 numa parede e isso foi ao juiz)")
+ap.add_argument("--envio-conf", type=float, default=0.6, help="confiança mínima para mandar uma detecção ao juiz")
+ap.add_argument("--envio-quadros", type=int, default=5,
+                help="inferências seguidas com a mesma classe antes de mandar (evita mandar um falso positivo isolado)")
 ap.add_argument("--calibracao", default=str(Path(__file__).parent.parent / "visao" / "calibracao_camera.json"),
                 help="calibração da câmera (para o ângulo de cada artefato em relação ao robô)")
 ap.add_argument("--serial", metavar="PORTA",
@@ -334,6 +343,8 @@ class Detector(threading.Thread):
                     fps, t_ant, n = n / (agora - t_ant), agora, 0
                 self.resultado = {"dets": dets, "t": time.time(), "ms": round(ms), "fps": round(fps, 1),
                                   "seq": self.resultado["seq"] + 1}
+            if envio_juiz is not None:
+                envio_juiz.considerar(dets)
             if mqtt_cliente is not None and mqtt_cliente.is_connected():
                 mqtt_cliente.publish(f"{args.robo}/visao", json.dumps(
                     {"seq": self.resultado["seq"], "t": self.resultado["t"], "modelo": self.modelo_nome,
@@ -364,6 +375,76 @@ class Detector(threading.Thread):
                 "idade_ms": round((time.time() - r["t"]) * 1000) if r["t"] else None,
                 "dets": [{k: v for k, v in d.items() if k != "caixa"} for d in r["dets"]]}
 
+
+class EnvioJuiz:
+    """Manda as detecções ao servidor da competição (contrato §3.1: rover/<id>/detection, QoS 1).
+
+    O contrato proíbe publicar detecções em massa/repetidas ("vale a primeira válida"), então cada tipo
+    de artefato só vai uma vez, e só depois de aparecer com confiança >= --envio-conf em --envio-quadros
+    inferências seguidas. Para mandar de novo o mesmo tipo (outro artefato igual, nova rodada), o
+    operador libera pela interface. Também dá para mandar à mão uma classe que esteja na tela.
+    """
+
+    def __init__(self, host, equipe):
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "comunicacao"))
+        from competicao_mqtt import ClienteCompeticao, ler_senha
+
+        mapa = json.loads((Path(__file__).resolve().parent.parent / "config" / "artefatos_contrato.json")
+                          .read_text(encoding="utf-8"))
+        self.mapa = {k: v for k, v in mapa.items() if not k.startswith("_")}
+        self.host = host
+        # id próprio e sem status: quem diz online/offline é o robô, não este envio da GS
+        self.cliente = ClienteCompeticao(host, equipe, ler_senha(), client_id=f"{equipe}-gs-visao",
+                                         anunciar_status=False)
+        self.trava = threading.Lock()
+        self.seguidas = {}  # classe -> (inferências seguidas, maior confiança)
+        self.enviadas = []  # [{"classe", "artifact", "conf", "hora", "modo"}]
+
+    def _enviar(self, classe, conf, modo):
+        artefato = self.mapa.get(classe)
+        if not artefato or not self.cliente.conectado.is_set():
+            return False
+        if not self.cliente.publicar_deteccao(artefato, conf):
+            return False  # esse tipo já foi enviado
+        self.enviadas.append({"classe": classe, "artifact": artefato, "conf": round(conf, 2),
+                              "hora": time.strftime("%H:%M:%S"), "modo": modo})
+        print(f"juiz: detection {artefato} conf {conf:.2f} ({modo}, classe {classe})", flush=True)
+        return True
+
+    def considerar(self, dets):
+        with self.trava:
+            melhores = {}
+            for d in dets:
+                if d["conf"] >= args.envio_conf and self.mapa.get(d["classe"]):
+                    melhores[d["classe"]] = max(melhores.get(d["classe"], 0), d["conf"])
+            self.seguidas = {c: (self.seguidas.get(c, (0, 0))[0] + 1, max(self.seguidas.get(c, (0, 0))[1], p))
+                             for c, p in melhores.items()}  # classe que sumiu zera a contagem
+            if args.envio_auto:
+                for classe, (n, p) in self.seguidas.items():
+                    if n >= args.envio_quadros:
+                        self._enviar(classe, p, "automático")
+
+    def enviar_manual(self, classe, conf):
+        with self.trava:
+            return self._enviar(classe, conf, "manual")
+
+    def liberar(self):
+        with self.trava:
+            self.cliente.liberar_deteccoes()
+            self.enviadas.clear()
+
+    def info(self):
+        with self.trava:
+            ja = {e["artifact"] for e in self.enviadas}
+            return {"host": self.host, "conectado": self.cliente.conectado.is_set(), "mapa": self.mapa,
+                    "enviadas": list(self.enviadas), "ja_enviados": sorted(ja),
+                    "progresso": {c: n for c, (n, _) in self.seguidas.items()}, "auto": args.envio_auto,
+                    "conf_envio": args.envio_conf, "quadros_envio": args.envio_quadros}
+
+
+envio_juiz = None  # criado só depois que a porta HTTP for reservada (ver __main__)
 
 fontes = {}
 for i, item in enumerate(args.video or ["Câmera frontal (teste)=teste", "Câmera satélite (teste)=teste2"]):
@@ -539,6 +620,14 @@ def ajustar_visao(c):
     """Liga/desliga as caixas no vídeo e muda a confiança mínima do YOLO (pela interface)."""
     if detector is None:
         return {"ok": False, "erro": "servidor iniciado sem --yolo"}
+    if c.get("liberar") or c.get("enviar"):
+        if envio_juiz is None:
+            return {"ok": False, "erro": "servidor iniciado sem --competicao"}
+        if c.get("liberar"):
+            envio_juiz.liberar()
+            return {"ok": True}
+        enviado = envio_juiz.enviar_manual(str(c["enviar"]), float(c.get("conf", 0)))
+        return {"ok": enviado, "erro": None if enviado else "já enviado, sem nome no contrato ou desconectado"}
     if "mostrar" in c:
         detector.mostrar = bool(c["mostrar"])
     if "conf" in c:
@@ -705,6 +794,7 @@ class Handler(BaseHTTPRequestHandler):
                 d["videos"] = [f.info() for f in fontes.values()]
                 d["mqtt"] = bool(mqtt_cliente and mqtt_cliente.is_connected())
                 d["visao"] = detector.info() if detector is not None else None
+                d["juiz"] = envio_juiz.info() if envio_juiz is not None else None
                 d["serial"] = ponte is not None
                 self.wfile.write(f"data: {json.dumps(d, ensure_ascii=False)}\n\n".encode())
                 self.wfile.flush()
@@ -716,6 +806,11 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     servidor = ThreadingHTTPServer(("127.0.0.1", args.porta), Handler)
     servidor.daemon_threads = True
+    # só agora (porta reservada) liga o envio ao juiz: uma segunda instância que falhe ao abrir a
+    # porta não chega a mandar detecções
+    if args.competicao:
+        envio_juiz = EnvioJuiz(args.competicao, args.equipe)
+        print(f"juiz: detecções para {args.competicao} ({'automático' if args.envio_auto else 'só pelo botão Enviar'})")
     print(f"Interface em http://localhost:{args.porta}  |  vídeos: "
           + ", ".join(f"{f.nome} <- {f.fonte}" for f in fontes.values())
           + (f"  |  TESTE serial: {args.serial}" if ponte else ""))
