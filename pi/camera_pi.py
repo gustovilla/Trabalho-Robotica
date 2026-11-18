@@ -30,7 +30,9 @@ ap.add_argument("--gs", required=True, help="IP da ground station (destino do v�
 ap.add_argument("--porta", type=int, default=5000, help="porta UDP do vídeo na ground station")
 ap.add_argument("--tamanho", default="640x480", help="resolução do vídeo")
 ap.add_argument("--fps", type=int, default=30)
-ap.add_argument("--kbps", type=int, default=1500)
+ap.add_argument("--kbps", type=int, default=1200,
+                help="taxa do encoder; o contrato limita o vídeo a 1500 kbps e em cenas com muito detalhe "
+                     "o encoder passa da meta (com 1500 chegou a ~2 Mbps), então fica uma folga")
 ap.add_argument("--porta-foto", type=int, default=8090, help="porta HTTP das fotos")
 ap.add_argument("--qualidade-foto", type=int, default=85,
                 help="qualidade JPEG das fotos (85: ~metade do tamanho de 95, chega mais rápido pelo Wi-Fi do Pi 3)")

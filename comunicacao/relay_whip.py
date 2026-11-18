@@ -19,8 +19,9 @@ import threading
 from pathlib import Path
 
 import aiohttp
-from aiortc import RTCPeerConnection, RTCSessionDescription
-from aiortc.contrib.media import MediaPlayer
+import av
+from aiortc import MediaStreamTrack, RTCPeerConnection, RTCSessionDescription
+from aiortc.mediastreams import MediaStreamError
 from aiortc.rtcrtpsender import RTCRtpSender
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -60,19 +61,70 @@ def distribuir():
                 pass  # ninguém escutando nessa porta agora
 
 
+class TrilhaH264(MediaStreamTrack):
+    """Pacotes H.264 do robô, repassados ao WebRTC assim que chegam, sem recodificar.
+
+    Não usa o MediaPlayer do aiortc: ele trata MPEG-TS como arquivo e solta os pacotes no ritmo do
+    relógio do primeiro pacote, então o vídeo acumulado na abertura vira atraso fixo (e ele trava quando
+    o stream do robô reinicia). Aqui cada pacote sai na hora; se o robô reiniciar o vídeo (pts volta)
+    ou parar de mandar, a trilha termina e a sessão WHIP é refeita.
+    """
+
+    kind = "video"
+
+    def __init__(self, porta):
+        super().__init__()
+        self.fila = asyncio.Queue()
+        self.loop = asyncio.get_running_loop()
+        self.parar = threading.Event()
+        threading.Thread(target=self._ler, args=(porta,), daemon=True).start()
+
+    def _ler(self, porta):
+        try:
+            with av.open(f"udp://127.0.0.1:{porta}?overrun_nonfatal=1&fifo_size=5000000", format="mpegts",
+                         options={"fflags": "nobuffer", "probesize": "32768", "analyzeduration": "0"},
+                         timeout=5) as c:
+                primeiro = anterior = None
+                for p in c.demux(c.streams.video[0]):
+                    if self.parar.is_set():
+                        break
+                    if p.pts is None or not p.size:
+                        continue
+                    if primeiro is None:
+                        primeiro = p.pts
+                    if anterior is not None and p.pts < anterior:
+                        print("vídeo do robô reiniciou; refazendo a sessão", flush=True)
+                        break
+                    anterior = p.pts
+                    p.pts = p.dts = p.pts - primeiro
+                    self.loop.call_soon_threadsafe(self.fila.put_nowait, p)
+        except (av.error.FFmpegError, OSError) as e:
+            print(f"sem vídeo do robô ({e})", flush=True)
+        self.loop.call_soon_threadsafe(self.fila.put_nowait, None)
+
+    async def recv(self):
+        p = await self.fila.get()
+        if p is None:
+            self.stop()
+            raise MediaStreamError
+        return p
+
+    def stop(self):
+        self.parar.set()
+        super().stop()
+
+
 async def publicar():
     url = f"http://{args.servidor}:8889/rover/{args.id}/whip"
     cabecalho = {"Authorization": f"Bearer {args.id}:{senha}", "Content-Type": "application/sdp"}
     while True:
         pc = None
         local = None
+        trilha = None
         try:
-            # decode=False: os pacotes H.264 passam direto, sem recodificar
-            player = MediaPlayer(f"udp://127.0.0.1:{PORTA_WHIP}", format="mpegts", decode=False,
-                                 options={"fflags": "nobuffer", "probesize": "32768", "analyzeduration": "0",
-                                          "overrun_nonfatal": "1", "fifo_size": "5000000"})
+            trilha = TrilhaH264(PORTA_WHIP)
             pc = RTCPeerConnection()
-            transceptor = pc.addTransceiver(player.video, direction="sendonly")
+            transceptor = pc.addTransceiver(trilha, direction="sendonly")
             transceptor.setCodecPreferences([c for c in RTCRtpSender.getCapabilities("video").codecs
                                              if c.mimeType == "video/H264"])
             await pc.setLocalDescription(await pc.createOffer())
@@ -84,12 +136,15 @@ async def publicar():
                     local = r.headers.get("Location")
             await pc.setRemoteDescription(RTCSessionDescription(sdp=resposta, type="answer"))
             print(f"publicando em {url}", flush=True)
-            while pc.connectionState not in ("failed", "closed"):
-                await asyncio.sleep(1)
-            print(f"conexão WebRTC: {pc.connectionState}; reconectando", flush=True)
+            while pc.connectionState not in ("failed", "closed") and trilha.readyState == "live":
+                await asyncio.sleep(0.5)
+            print(f"sessão encerrada (WebRTC {pc.connectionState}, vídeo {trilha.readyState}); reconectando",
+                  flush=True)
         except Exception as e:
             print(f"WHIP falhou ({e}); nova tentativa em 3 s", flush=True)
         finally:
+            if trilha is not None:
+                trilha.stop()
             if pc is not None:
                 await pc.close()
             if local:

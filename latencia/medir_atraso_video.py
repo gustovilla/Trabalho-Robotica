@@ -21,7 +21,8 @@ BLOCO, BITS = 16, 32
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--pi", default="puc@192.168.1.159", help="usuário@ip do Raspberry Pi (SSH por chave)")
-ap.add_argument("--url", default="http://127.0.0.1:8080/video/0.mjpg", help="vídeo MJPEG da interface")
+ap.add_argument("--url", default="http://127.0.0.1:8080/video/0.mjpg",
+                help="vídeo MJPEG da interface, ou whep://IP:8889/rover/rover01/whep para medir pelo servidor")
 ap.add_argument("--segundos", type=float, default=15)
 args = ap.parse_args()
 
@@ -49,8 +50,7 @@ def offset_relogio(amostras=30):
     return melhor[1], melhor[0]
 
 
-def ler_carimbo(jpeg):
-    g = cv.imdecode(np.frombuffer(jpeg, np.uint8), cv.IMREAD_GRAYSCALE)
+def ler_carimbo(g):
     if g is None or g.shape[1] < (BITS + 2) * BLOCO:
         return None
     m = [g[4:12, i * BLOCO + 4:(i + 1) * BLOCO - 4].mean() for i in range(BITS + 2)]
@@ -73,15 +73,56 @@ def quadros_mjpeg(url):
             n = int(linha.split(b":")[1])
             r.readline()  # linha em branco
             dados = r.read(n)
-            yield agora_ms(), dados
+            yield agora_ms(), cv.imdecode(np.frombuffer(dados, np.uint8), cv.IMREAD_GRAYSCALE)
+
+
+def quadros_whep(url):
+    """Gera (hora de chegada em ms, imagem cinza) assistindo o vídeo no servidor por WHEP, como o painel faz."""
+    import asyncio
+    import queue
+    import threading
+
+    import aiohttp
+    from aiortc import RTCPeerConnection, RTCSessionDescription
+
+    fila = queue.Queue()
+
+    async def assistir():
+        pc = RTCPeerConnection()
+        pc.addTransceiver("video", direction="recvonly")
+
+        @pc.on("track")
+        def ao_receber(trilha):
+            async def ler():
+                while True:
+                    q = await trilha.recv()
+                    fila.put((agora_ms(), q.to_ndarray(format="gray")))
+            asyncio.ensure_future(ler())
+
+        await pc.setLocalDescription(await pc.createOffer())
+        async with aiohttp.ClientSession() as s:
+            async with s.post(url, data=pc.localDescription.sdp, headers={"Content-Type": "application/sdp"}) as r:
+                if r.status != 201:
+                    raise SystemExit(f"WHEP {r.status}: {await r.text()}")
+                resposta = await r.text()
+        await pc.setRemoteDescription(RTCSessionDescription(resposta, "answer"))
+        await asyncio.sleep(3600)
+
+    threading.Thread(target=lambda: asyncio.run(assistir()), daemon=True).start()
+    while True:
+        try:
+            yield fila.get(timeout=15)
+        except queue.Empty:
+            raise SystemExit("nenhum quadro do servidor em 15 s (o vídeo está sendo publicado?)")
 
 
 offset, rtt = offset_relogio()
 print(f"relógio Pi - PC = {offset:+.0f} ms (sincronizado com ida e volta de {rtt:.1f} ms; incerteza ~±{rtt / 2:.0f} ms)")
 
+fonte = quadros_whep("http://" + args.url[len("whep://"):]) if args.url.startswith("whep://") else quadros_mjpeg(args.url)
 atrasos, sem_carimbo, inicio = [], 0, time.monotonic()
-for t_chegada, jpeg in quadros_mjpeg(args.url):
-    ms32 = ler_carimbo(jpeg)
+for t_chegada, imagem in fonte:
+    ms32 = ler_carimbo(imagem)
     if ms32 is None:
         sem_carimbo += 1
     else:
