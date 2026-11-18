@@ -165,7 +165,43 @@
 
   <!-- ======================================================= condução -->
   <section class="bloco conducao">
-    <div class="bloco-topo"><h2>Condução manual</h2></div>
+    <div class="bloco-topo"><h2>Condução manual</h2><span id="selo-serial" class="selo" hidden>Serial</span></div>
+
+    <!-- TESTE: Arduino direto pela USB (servidor.py --serial). Substitui o pad abaixo. -->
+    <div id="painel-serial" class="painel-serial" hidden>
+      <p class="mono pequeno" id="l-serial-status">—</p>
+      <div class="controles-serial">
+      <label class="campo">Roda esquerda <span id="l-esq" class="mono">0</span>
+        <input id="rng-esq" type="range" min="-255" max="255" step="5" value="0">
+        <small class="extremos"><span>-255 ré</span><span>frente 255</span></small>
+      </label>
+      <label class="campo">Roda direita <span id="l-dir" class="mono">0</span>
+        <input id="rng-dir" type="range" min="-255" max="255" step="5" value="0">
+        <small class="extremos"><span>-255 ré</span><span>frente 255</span></small>
+      </label>
+      <div class="linha-botoes">
+        <label class="check"><input id="chk-juntas" type="checkbox"> Mesmo valor nas duas</label>
+        <button id="btn-serial-parar">Parar</button>
+      </div>
+      <div class="trava" id="trava-serial"><span>Motores só no modo <b>Manual</b></span></div>
+      </div>
+      <dl class="leituras mono encoders">
+        <dt></dt><dd>contagem</dd><dd>cont/s</dd>
+        <dt>Esq.</dt><dd id="e-cont-esq">—</dd><dd id="e-vel-esq">—</dd>
+        <dt>Dir.</dt><dd id="e-cont-dir">—</dd><dd id="e-vel-dir">—</dd>
+      </dl>
+      <div class="linha-botoes">
+        <small class="pequeno">720 contagens = 1 volta</small>
+        <button id="btn-serial-zerar" class="discreto">Zerar encoders</button>
+      </div>
+      <div class="log-topo">
+        <span>Log serial</span>
+        <label class="check"><input id="chk-ocultar-e" type="checkbox" checked> Ocultar linhas E</label>
+      </div>
+      <pre id="log-serial" class="log-serial"></pre>
+    </div>
+
+    <div id="painel-pad">
     <div class="pad">
       <button data-dir="frente" style="grid-area:f">▲<small>W</small></button>
       <button data-dir="esq" style="grid-area:e">◀<small>A</small></button>
@@ -177,6 +213,7 @@
     </label>
     <p class="mono pequeno">Comando: <span id="l-cmd">v 0 · ω 0</span></p>
     <p class="dica">Segure as teclas ou os botões. Ao soltar, o robô para.</p>
+    </div>
     <div class="trava" id="trava-conducao"><span>Disponível no modo <b>Manual</b></span></div>
   </section>
 </main>
