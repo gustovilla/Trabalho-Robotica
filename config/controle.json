@@ -6,10 +6,15 @@
   "zona_morta": 0.12,
   "ancora": {
     "_comentario": "cinemática direta: analógico no máximo = quanto a junta gira a partir de onde parou (a medir)",
-    "base_deg": 45,
     "ombro_deg": 45,
     "cotovelo_deg": 45
   },
+  "suavizacao": {
+    "_comentario": "a junta vai até o alvo do analógico com esta velocidade máxima (graus/s); curva > 1 dá mais precisão perto do centro do analógico",
+    "junta_deg_s": 60,
+    "curva": 2
+  },
+  "base_setas_deg_s": 40,
   "limites": {
     "_comentario": "faixa permitida de cada junta (a medir; o Arduino também deve limitar)",
     "base_deg": [0, 180],

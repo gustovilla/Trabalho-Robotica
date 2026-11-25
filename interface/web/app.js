@@ -952,15 +952,18 @@ function iniciarSerial() {
 // e de lá ao Raspberry por WebSocket (pi/comandos_pi.py). Mapeamento combinado com a equipe:
 //   View: carrinho <-> garra   B: PARAR   Menu: Manual <-> Autônomo
 //   carrinho: RT frente, LT ré, analógico esq. ←→ gira
-//   garra (cinemática direta): analógico esq. ←→ = base, esq. ↑↓ = ombro, dir. ↑↓ = cotovelo,
+//   garra (cinemática direta): setas ← → = base, analógico esq. ↑↓ = ombro, dir. ↑↓ = cotovelo,
 //          RT fecha, LT abre, Y próxima ferramenta, A recolher
-// As juntas usam "âncora relativa": o analógico gira a junta a partir de onde ela parou; ao soltar,
-// ela fica ali e esse ângulo vira o novo centro (sem saltos).
-const BOTAO = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7, VIEW: 8, MENU: 9 };
+// Ombro e cotovelo usam "âncora relativa": o analógico define um alvo a partir de onde a junta parou
+// (com curva de resposta: mais fino perto do centro); a junta caminha até o alvo com velocidade
+// máxima limitada, então movimentos bruscos do analógico viram movimento contínuo. Ao soltar, a junta
+// para onde está e esse ângulo vira o novo centro. A base gira com velocidade constante nas setas.
+const BOTAO = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7, VIEW: 8, MENU: 9, ESQ: 14, DIR: 15 };
 const ctl = {
   cfg: null,
   modo: "carrinho",
-  juntas: null, // {base_deg, ombro_deg, cotovelo_deg}, na convenção de cinematica.js
+  juntas: null, // {base_deg, ombro_deg, cotovelo_deg} comandado (suavizado), na convenção de cinematica.js
+  alvo: null, // para onde cada junta está indo
   ancora: null,
   garra: 0,
   ferramenta: 0,
@@ -974,8 +977,7 @@ const ctl = {
 fetch("/api/controle").then((r) => r.json()).then((r) => {
   ctl.cfg = r.config;
   const j = r.config.juntas_inicial;
-  ctl.juntas = { base_deg: j.base_deg, ombro_deg: j.ombro_deg, cotovelo_deg: j.cotovelo_deg };
-  ctl.ancora = { ...ctl.juntas };
+  definirJuntas(j);
   ctl.ferramenta = 0;
   mostrarControle();
 }).catch(() => {});
@@ -987,14 +989,40 @@ function zonaMorta(v) {
   return Math.abs(v) < dz ? 0 : Math.sign(v) * (Math.abs(v) - dz) / (1 - dz);
 }
 
-// eixo com âncora: solto -> fica onde está e vira o centro; inclinado -> centro + v * alcance
+// posição imediata (início, Recolher no alvo, resposta do Arduino): junta, alvo e âncora juntos
+function definirJuntas(j) {
+  ctl.juntas = { base_deg: j.base_deg, ombro_deg: j.ombro_deg, cotovelo_deg: j.cotovelo_deg };
+  ctl.alvo = { ...ctl.juntas };
+  ctl.ancora = { ...ctl.juntas };
+}
+
+// eixo com âncora: solto -> a junta para onde está e vira o centro; inclinado -> alvo = centro + curva(v) * alcance
 function eixoAncorado(nome, v, alcance) {
   if (v === 0) {
-    ctl.ancora[nome] = ctl.juntas[nome];
+    if (!ctl.recolhendo) ctl.alvo[nome] = ctl.ancora[nome] = ctl.juntas[nome];
     return;
   }
+  if (ctl.recolhendo) {
+    // mexeu no analógico durante o Recolher: cancela e passa a valer de onde as juntas estão
+    ctl.recolhendo = false;
+    ctl.ancora = { ...ctl.juntas };
+    ctl.alvo = { ...ctl.juntas };
+  }
   ctl.mexeu = true;
-  ctl.juntas[nome] = limitar2(ctl.ancora[nome] + v * alcance, ctl.cfg.limites[nome]);
+  const curvado = Math.sign(v) * Math.abs(v) ** ctl.cfg.suavizacao.curva;
+  ctl.alvo[nome] = limitar2(ctl.ancora[nome] + curvado * alcance, ctl.cfg.limites[nome]);
+}
+
+// leva cada junta em direção ao alvo, no máximo junta_deg_s graus por segundo
+function aproximarJuntas(dt) {
+  const passo = ctl.cfg.suavizacao.junta_deg_s * dt;
+  let chegou = true;
+  for (const n of ["ombro_deg", "cotovelo_deg", "base_deg"]) {
+    const falta = ctl.alvo[n] - ctl.juntas[n];
+    ctl.juntas[n] += Math.abs(falta) <= passo ? falta : Math.sign(falta) * passo;
+    chegou &&= Math.abs(falta) <= passo;
+  }
+  if (chegou) ctl.recolhendo = false;
 }
 
 function tocou(gp, b) {
@@ -1052,21 +1080,31 @@ function lerControle() {
   if (ctl.modo === "carrinho") {
     linear = rt - lt;
     angular = -lx; // contrato: angular + = girar à esquerda; analógico para a direita gira à direita
-    ctl.ancora = { ...ctl.juntas }; // braço parado enquanto dirige
+    ctl.ancora = { ...ctl.juntas }; // braço termina o movimento em curso e fica parado enquanto dirige
+    ctl.alvo = { ...ctl.juntas };
   } else {
     const a = ctl.cfg.ancora;
-    eixoAncorado("base_deg", -lx, a.base_deg); // para a direita = gira para a direita (ângulo menor)
     eixoAncorado("ombro_deg", -ly, a.ombro_deg); // para cima = ombro sobe
     eixoAncorado("cotovelo_deg", -ry, a.cotovelo_deg); // para cima = cotovelo sobe
+    // base nas setas: → gira para a direita (ângulo menor), ← para a esquerda, velocidade constante
+    const giro = (gp.buttons[BOTAO.ESQ]?.pressed ? 1 : 0) - (gp.buttons[BOTAO.DIR]?.pressed ? 1 : 0);
+    if (giro) {
+      ctl.mexeu = true;
+      ctl.alvo.base_deg = ctl.juntas.base_deg =
+        limitar2(ctl.juntas.base_deg + giro * ctl.cfg.base_setas_deg_s * dt, ctl.cfg.limites.base_deg);
+    }
+    aproximarJuntas(dt);
     ctl.garra = limitar2(ctl.garra + (rt - lt) * ctl.cfg.garra_por_segundo * dt, [0, 100]);
     if (tocou(gp, BOTAO.Y)) {
       ctl.ferramenta = (ctl.ferramenta + 1) % ctl.cfg.ferramentas.length;
       aviso(`Ferramenta: ${ctl.cfg.ferramentas[ctl.ferramenta]}`);
     }
     if (tocou(gp, BOTAO.A)) {
+      // vai até a posição de Recolher com a mesma suavização (não salta)
       const r = ctl.cfg.recolher;
-      ctl.juntas = { base_deg: r.base_deg, ombro_deg: r.ombro_deg, cotovelo_deg: r.cotovelo_deg };
-      ctl.ancora = { ...ctl.juntas };
+      ctl.alvo = { base_deg: r.base_deg, ombro_deg: r.ombro_deg, cotovelo_deg: r.cotovelo_deg };
+      ctl.ancora = { ...ctl.alvo };
+      ctl.recolhendo = true;
       ctl.mexeu = true;
       aviso("Recolher");
     }
@@ -1151,10 +1189,7 @@ function atualizarControlePi(c) {
     : `serial: ${s?.serial ? s.porta : "sem Arduino"} · último: ${s?.ultimo_tx ?? "—"}` +
       (c.parado_por ? ` · parado (${c.parado_por})` : "");
   const j = c.posicao?.juntas;
-  if (j && ctl.juntas && !ctl.mexeu) {
-    ctl.juntas = { base_deg: j[0], ombro_deg: j[1], cotovelo_deg: j[2] };
-    ctl.ancora = { ...ctl.juntas };
-  }
+  if (j && ctl.juntas && !ctl.mexeu) definirJuntas({ base_deg: j[0], ombro_deg: j[1], cotovelo_deg: j[2] });
 }
 
 window.addEventListener("gamepadconnected", (e) => aviso(`Controle conectado: ${e.gamepad.id}`));
