@@ -2,18 +2,20 @@
 
 O servidor da interface (interface/servidor.py --pi-ws ...) conecta aqui e manda, 20x por segundo,
 o estado inteiro do controle em JSON:
-    {"vel": [linear, angular], "ponta": [x_cm, y_cm, base_deg], "garra": 0..100,
+    {"vel": [linear, angular], "juntas": [base_deg, ombro_deg, cotovelo_deg], "garra": 0..100,
      "ferramenta": "pinca_1"|"pinca_2"|"vassoura", "stop": false, "seq": n}
 linear/angular em -1..1 (angular + = girar à esquerda, como no contrato). Também aceita
-{"tipo": "posicao?"}, que pergunta ao Arduino onde está a ponta.
+{"tipo": "posicao?"}, que pergunta ao Arduino os ângulos atuais das juntas.
+Ângulos na convenção da interface (interface/web/cinematica.js): base 0-180 (90 = frente), ombro em
+relação à horizontal, cotovelo em relação ao elo 1. A conversão para o PWM de cada servo é do Arduino.
 
 Protocolo serial com o Arduino (115200 baud, uma linha por comando):
     M <esq> <dir>               motores, -255..255 (já existe no firmware motores_encoders_serial)
     S                           para tudo           (já existe)
-    P <x_cm> <y_cm> <base_deg>  ponta do braço; o Arduino faz a cinemática inversa   (A IMPLEMENTAR)
+    J <base> <ombro> <cotovelo> ângulos das juntas em graus (cinemática direta)     (A IMPLEMENTAR)
     G <0..100>                  garra, 0 aberta / 100 fechada                         (A IMPLEMENTAR)
     T <0|1|2>                   ferramenta montada: pinça 1, pinça 2, vassoura       (A IMPLEMENTAR)
-    Q                           pergunta a posição; resposta: PONTA <x> <y> <base>   (A IMPLEMENTAR)
+    Q                           pergunta as juntas; resposta: JUNTAS <base> <ombro> <cotovelo>  (A IMPLEMENTAR)
 
 Segurança: se nenhum comando chegar por 0,5 s (ou o PC desconectar), manda S.
 
@@ -107,7 +109,7 @@ class Arduino(threading.Thread):
             while b"\n" in buf:
                 linha, buf = buf.split(b"\n", 1)
                 texto = linha.decode("ascii", "replace").strip()
-                if texto.startswith("PONTA"):
+                if texto.startswith("JUNTAS"):
                     self.respostas.put(texto)
                 elif texto and not texto.startswith("E "):  # E = encoders, chegam o tempo todo
                     print(f"arduino: {texto}", flush=True)
@@ -133,7 +135,7 @@ class Estado:
     def __init__(self):
         self.ultimo_msg = 0.0
         self.parado = True
-        self.ponta = self.garra = self.ferramenta = None
+        self.juntas = self.garra = self.ferramenta = None
 
     def aplicar(self, m):
         self.ultimo_msg = time.monotonic()
@@ -146,12 +148,11 @@ class Estado:
         arduino.enviar(f"M {esq} {dir_}")  # todo ciclo: o Arduino recebe sinal de vida a 20 Hz
         self.parado = esq == 0 and dir_ == 0
 
-        if m.get("ponta") is not None:
-            x, y, b = (float(v) for v in m["ponta"])
-            if self.ponta is None or abs(x - self.ponta[0]) > 0.05 or abs(y - self.ponta[1]) > 0.05 \
-                    or abs(b - self.ponta[2]) > 0.5:
-                self.ponta = [x, y, b]
-                arduino.enviar(f"P {x:.1f} {y:.1f} {b:.0f}")
+        if m.get("juntas") is not None:
+            j = [float(v) for v in m["juntas"]]
+            if self.juntas is None or any(abs(a - b) > 0.5 for a, b in zip(j, self.juntas)):
+                self.juntas = j
+                arduino.enviar(f"J {j[0]:.0f} {j[1]:.0f} {j[2]:.0f}")
         if m.get("garra") is not None:
             g = int(max(0, min(100, round(float(m["garra"])))))
             if g != self.garra:
@@ -195,9 +196,9 @@ async def atender(ws):
             except ValueError:
                 continue
             if m.get("tipo") == "posicao?":
-                ponta = await asyncio.to_thread(arduino.perguntar_posicao)
-                await ws.send(json.dumps({"tipo": "posicao", "ponta": ponta,
-                                          "erro": None if ponta else "Arduino não respondeu ao Q"}))
+                juntas = await asyncio.to_thread(arduino.perguntar_posicao)
+                await ws.send(json.dumps({"tipo": "posicao", "juntas": juntas,
+                                          "erro": None if juntas else "Arduino não respondeu ao Q"}))
             else:
                 estado.aplicar(m)
     except Exception as e:

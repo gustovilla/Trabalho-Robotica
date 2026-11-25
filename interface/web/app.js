@@ -493,49 +493,6 @@ sse.onerror = () => {
 const lat = { canvas: $("c-lateral"), arrastando: null };
 lat.tela = prepararCanvas(lat.canvas, desenharLateral);
 
-function desenharAlvoControle(ctx, g, c) {
-  const [tx, ty] = g.px(c.ponta.x_cm, c.ponta.y_cm);
-  const dir = Math.atan2(ty - g.ombro[1], tx - g.ombro[0]); // direção ombro -> alvo, na tela
-  // alcance: linha tracejada do ombro até o alvo
-  ctx.strokeStyle = cor("--texto-2");
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 6]);
-  ctx.beginPath(); ctx.moveTo(...g.ombro); ctx.lineTo(tx, ty); ctx.stroke();
-  ctx.setLineDash([]);
-  // ferramenta no alvo: dedos abrindo/fechando com a garra, ou a vassoura
-  if (ui.braco.ferramenta !== "vassoura") {
-    const abertura = rad(35 * (1 - c.garra / 100) + 4);
-    ctx.strokeStyle = cor("--texto");
-    ctx.lineWidth = 3;
-    for (const sinal of [1, -1]) {
-      const a = dir + sinal * abertura;
-      ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(tx + 22 * Math.cos(a), ty + 22 * Math.sin(a)); ctx.stroke();
-    }
-  } else {
-    const a = dir + Math.PI / 2;
-    ctx.strokeStyle = cor("--alerta");
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(tx + 16 * Math.cos(a), ty + 16 * Math.sin(a)); ctx.lineTo(tx - 16 * Math.cos(a), ty - 16 * Math.sin(a));
-    ctx.stroke();
-  }
-  // alvo
-  ctx.strokeStyle = cor(c.modo === "garra" ? "--alerta" : "--texto-2");
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(tx, ty, 9, 0, 2 * Math.PI);
-  ctx.moveTo(tx - 15, ty); ctx.lineTo(tx + 15, ty);
-  ctx.moveTo(tx, ty - 15); ctx.lineTo(tx, ty + 15);
-  ctx.stroke();
-  // ombro
-  ctx.fillStyle = cor("--painel");
-  ctx.strokeStyle = cor("--texto");
-  ctx.beginPath(); ctx.arc(...g.ombro, 7, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
-  ctx.fillStyle = cor("--texto-2");
-  ctx.font = "11px " + cor("--mono");
-  ctx.fillText("controle de Xbox · ponta (cinemática no Arduino)", 8, 14);
-}
-
 function geometriaLateral() {
   const w = lat.tela.largura(), h = lat.tela.altura();
   const alcance = BRACO.L1_cm + BRACO.L2_cm;
@@ -569,14 +526,6 @@ function desenharLateral() {
   ctx.arc(...g.ombro, (BRACO.L1_cm + BRACO.L2_cm) * g.s, -Math.PI, 0.25);
   ctx.stroke();
   ctx.setLineDash([]);
-
-  // com o controle de Xbox conectado, o braço é comandado pela ponta (x, y) e a cinemática é do
-  // Arduino: desenha o alvo da ponta e a garra nele, sem inventar os ângulos dos elos
-  const c = window.controleBraco?.();
-  if (c) {
-    desenharAlvoControle(ctx, g, c);
-    return;
-  }
 
   // alvo da cinemática inversa
   if (ui.cinematica === "inversa" && ui.alvo) {
@@ -1003,30 +952,30 @@ function iniciarSerial() {
 // e de lá ao Raspberry por WebSocket (pi/comandos_pi.py). Mapeamento combinado com a equipe:
 //   View: carrinho <-> garra   B: PARAR   Menu: Manual <-> Autônomo
 //   carrinho: RT frente, LT ré, analógico esq. ←→ gira
-//   garra: analógico esq. ↑↓ = x (alcance), dir. ↑↓ = y (altura), esq. ←→ = base, RT fecha, LT abre,
-//          Y próxima ferramenta, A recolher
-// Ponta e base usam "âncora relativa": o analógico desloca a partir do ponto onde a ponta parou; ao
-// soltar, ela fica ali e esse ponto vira o novo centro (sem saltos).
+//   garra (cinemática direta): analógico esq. ←→ = base, esq. ↑↓ = ombro, dir. ↑↓ = cotovelo,
+//          RT fecha, LT abre, Y próxima ferramenta, A recolher
+// As juntas usam "âncora relativa": o analógico gira a junta a partir de onde ela parou; ao soltar,
+// ela fica ali e esse ângulo vira o novo centro (sem saltos).
 const BOTAO = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7, VIEW: 8, MENU: 9 };
 const ctl = {
   cfg: null,
   modo: "carrinho",
-  ponta: null, // {x_cm, y_cm, base_deg}
+  juntas: null, // {base_deg, ombro_deg, cotovelo_deg}, na convenção de cinematica.js
   ancora: null,
   garra: 0,
   ferramenta: 0,
   antes: [], // botões apertados no ciclo anterior (para detectar o toque)
   t: performance.now(),
-  mexeu: false, // o operador já mexeu na ponta (não sobrescrever com a posição vinda do Arduino)
+  mexeu: false, // o operador já mexeu no braço (não sobrescrever com a posição vinda do Arduino)
   conectado: false,
   enviando: false,
 };
 
 fetch("/api/controle").then((r) => r.json()).then((r) => {
   ctl.cfg = r.config;
-  const p = r.config.ponta_inicial;
-  ctl.ponta = { x_cm: p.x_cm, y_cm: p.y_cm, base_deg: p.base_deg };
-  ctl.ancora = { ...ctl.ponta };
+  const j = r.config.juntas_inicial;
+  ctl.juntas = { base_deg: j.base_deg, ombro_deg: j.ombro_deg, cotovelo_deg: j.cotovelo_deg };
+  ctl.ancora = { ...ctl.juntas };
   ctl.ferramenta = 0;
   mostrarControle();
 }).catch(() => {});
@@ -1041,11 +990,11 @@ function zonaMorta(v) {
 // eixo com âncora: solto -> fica onde está e vira o centro; inclinado -> centro + v * alcance
 function eixoAncorado(nome, v, alcance) {
   if (v === 0) {
-    ctl.ancora[nome] = ctl.ponta[nome];
+    ctl.ancora[nome] = ctl.juntas[nome];
     return;
   }
   ctl.mexeu = true;
-  ctl.ponta[nome] = limitar2(ctl.ancora[nome] + v * alcance, ctl.cfg.limites[nome]);
+  ctl.juntas[nome] = limitar2(ctl.ancora[nome] + v * alcance, ctl.cfg.limites[nome]);
 }
 
 function tocou(gp, b) {
@@ -1071,12 +1020,12 @@ function lerControle() {
   const agora = performance.now();
   const dt = Math.min(0.2, (agora - ctl.t) / 1000);
   ctl.t = agora;
-  if (!gp || !ctl.cfg || !ctl.ponta) {
+  if (!gp || !ctl.cfg || !ctl.juntas) {
     if (ctl.conectado) {
       postarControle({ stop: true }); // controle sumiu: parada imediata
       ctl.conectado = false;
       ctl.vel = [0, 0];
-      refletirNaInterface(); // o painel do braço volta ao modo do mouse
+      refletirNaInterface();
     }
     mostrarControle();
     return;
@@ -1103,12 +1052,12 @@ function lerControle() {
   if (ctl.modo === "carrinho") {
     linear = rt - lt;
     angular = -lx; // contrato: angular + = girar à esquerda; analógico para a direita gira à direita
-    ctl.ancora = { ...ctl.ponta }; // garra parada enquanto dirige
+    ctl.ancora = { ...ctl.juntas }; // braço parado enquanto dirige
   } else {
     const a = ctl.cfg.ancora;
-    eixoAncorado("x_cm", -ly, a.x_cm); // analógico para cima = ponta à frente
-    eixoAncorado("y_cm", -ry, a.y_cm); // para cima = ponta sobe
     eixoAncorado("base_deg", -lx, a.base_deg); // para a direita = gira para a direita (ângulo menor)
+    eixoAncorado("ombro_deg", -ly, a.ombro_deg); // para cima = ombro sobe
+    eixoAncorado("cotovelo_deg", -ry, a.cotovelo_deg); // para cima = cotovelo sobe
     ctl.garra = limitar2(ctl.garra + (rt - lt) * ctl.cfg.garra_por_segundo * dt, [0, 100]);
     if (tocou(gp, BOTAO.Y)) {
       ctl.ferramenta = (ctl.ferramenta + 1) % ctl.cfg.ferramentas.length;
@@ -1116,8 +1065,8 @@ function lerControle() {
     }
     if (tocou(gp, BOTAO.A)) {
       const r = ctl.cfg.recolher;
-      ctl.ponta = { x_cm: r.x_cm, y_cm: r.y_cm, base_deg: r.base_deg };
-      ctl.ancora = { ...ctl.ponta };
+      ctl.juntas = { base_deg: r.base_deg, ombro_deg: r.ombro_deg, cotovelo_deg: r.cotovelo_deg };
+      ctl.ancora = { ...ctl.juntas };
       ctl.mexeu = true;
       aviso("Recolher");
     }
@@ -1128,10 +1077,10 @@ function lerControle() {
 
   // como o resto da interface: o robô só é comandado no modo Manual e sem parada de emergência
   if (ui.modo === "MANUAL" && !ui.estop) {
-    const p = ctl.ponta;
+    const j = ctl.juntas;
     postarControle({
       vel: [+linear.toFixed(3), +angular.toFixed(3)],
-      ponta: [+p.x_cm.toFixed(1), +p.y_cm.toFixed(1), +p.base_deg.toFixed(1)],
+      juntas: [+j.base_deg.toFixed(1), +j.ombro_deg.toFixed(1), +j.cotovelo_deg.toFixed(1)],
       garra: Math.round(ctl.garra),
       ferramenta: ctl.cfg.ferramentas[ctl.ferramenta],
       stop: false,
@@ -1140,16 +1089,14 @@ function lerControle() {
   mostrarControle();
 }
 
-// o desenho do braço (vista lateral) usa isto para mostrar o alvo da ponta em vez dos elos
-window.controleBraco = () =>
-  ctl.conectado && ctl.ponta ? { ponta: ctl.ponta, garra: ctl.garra, modo: ctl.modo } : null;
-
-// mostra nos painéis que já existiam o que o controle está fazendo: braço (alvo da ponta, base,
-// garra, ferramenta) e condução (setas e v/ω); o mapa da arena anda pela telemetria simulada,
-// que o servidor alimenta com o mesmo comando (POST /api/controle)
+// mostra nos painéis que já existiam o que o controle está fazendo: braço (juntas desenhadas nas
+// vistas lateral e de cima, garra, ferramenta) e condução (setas e v/ω); o mapa da arena anda pela
+// telemetria simulada, que o servidor alimenta com o mesmo comando (POST /api/controle)
 function refletirNaInterface() {
   if (ctl.conectado) {
-    ui.braco.base = ctl.ponta.base_deg;
+    ui.braco.base = ctl.juntas.base_deg;
+    ui.braco.ombro = ctl.juntas.ombro_deg;
+    ui.braco.cotovelo = ctl.juntas.cotovelo_deg;
     ui.braco.garra = Math.round(ctl.garra);
     ui.braco.ferramenta = ctl.cfg.ferramentas[ctl.ferramenta];
     $("rng-garra").value = ui.braco.garra;
@@ -1159,13 +1106,6 @@ function refletirNaInterface() {
   desenharLateral();
   desenharTopo();
   atualizarLeituras();
-  if (ctl.conectado) {
-    const p = ctl.ponta;
-    $("l-ponta").textContent = `x ${p.x_cm.toFixed(1)} · y ${p.y_cm.toFixed(1)} cm (controle)`;
-    $("l-alvo").textContent = `x ${p.x_cm.toFixed(1)} · y ${p.y_cm.toFixed(1)} cm`;
-    $("l-ombro").textContent = "— (Arduino)";
-    $("l-cotovelo").textContent = "— (Arduino)";
-  }
   const [l, a] = ctl.vel ?? [0, 0];
   const setas = { frente: l > 0.05, re: l < -0.05, esq: a > 0.05, dir: a < -0.05 };
   document.querySelectorAll("[data-dir]").forEach((b) =>
@@ -1181,9 +1121,9 @@ function mostrarControle() {
   m.className = "c-modo" + (ctl.conectado ? " " + ctl.modo : "");
   const v = ctl.vel ?? [0, 0];
   $("c-vel").textContent = `linear ${v[0].toFixed(2)} · giro ${v[1].toFixed(2)}`;
-  if (ctl.ponta) {
-    $("c-ponta").textContent = `x ${ctl.ponta.x_cm.toFixed(1)} cm · y ${ctl.ponta.y_cm.toFixed(1)} cm`;
-    $("c-base").textContent = `${ctl.ponta.base_deg.toFixed(0)}°`;
+  if (ctl.juntas) {
+    $("c-juntas").textContent = `ombro ${ctl.juntas.ombro_deg.toFixed(0)}° · cotovelo ${ctl.juntas.cotovelo_deg.toFixed(0)}°`;
+    $("c-base").textContent = `${ctl.juntas.base_deg.toFixed(0)}°`;
   }
   $("c-garra").textContent = `${Math.round(ctl.garra)}% fechada`;
   $("c-ferr").textContent = ctl.cfg ? ctl.cfg.ferramentas[ctl.ferramenta] : "—";
@@ -1194,7 +1134,7 @@ function mostrarControle() {
   }
 }
 
-// posição inicial da ponta vem do Arduino (pergunta Q); status da ligação com o Pi
+// ângulos iniciais das juntas vêm do Arduino (pergunta Q); status da ligação com o Pi
 function atualizarControlePi(c) {
   const selo = $("selo-pi");
   if (!c) {
@@ -1210,10 +1150,10 @@ function atualizarControlePi(c) {
     ? `tentando ${c.url} …`
     : `serial: ${s?.serial ? s.porta : "sem Arduino"} · último: ${s?.ultimo_tx ?? "—"}` +
       (c.parado_por ? ` · parado (${c.parado_por})` : "");
-  const pos = c.posicao?.ponta;
-  if (pos && ctl.ponta && !ctl.mexeu) {
-    ctl.ponta = { x_cm: pos[0], y_cm: pos[1], base_deg: pos[2] };
-    ctl.ancora = { ...ctl.ponta };
+  const j = c.posicao?.juntas;
+  if (j && ctl.juntas && !ctl.mexeu) {
+    ctl.juntas = { base_deg: j[0], ombro_deg: j[1], cotovelo_deg: j[2] };
+    ctl.ancora = { ...ctl.juntas };
   }
 }
 

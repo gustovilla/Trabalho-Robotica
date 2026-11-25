@@ -1,20 +1,20 @@
 {
-  "_comentario": "Controle de Xbox (interface) e comandos ao Raspberry. Valores marcados 'a medir' devem ser ajustados quando o braço estiver impresso.",
+  "_comentario": "Controle de Xbox (interface) e comandos ao Raspberry. Valores marcados 'a medir' devem ser ajustados quando o braço estiver impresso. Ângulos na convenção da interface (interface/web/cinematica.js): base 0-180 (90 = frente); ombro em relação à horizontal (90 = para cima); cotovelo em relação ao elo 1 (0 = alinhado). A conversão para o PWM de cada servo é do Arduino.",
   "pi_ws": "ws://192.168.1.159:8765",
   "frequencia_hz": 20,
   "timeout_parada_s": 0.5,
   "zona_morta": 0.12,
   "ancora": {
-    "_comentario": "analógico no máximo = deslocamento a partir do ponto onde a ponta parou (a medir)",
-    "x_cm": 8,
-    "y_cm": 8,
-    "base_deg": 45
+    "_comentario": "cinemática direta: analógico no máximo = quanto a junta gira a partir de onde parou (a medir)",
+    "base_deg": 45,
+    "ombro_deg": 45,
+    "cotovelo_deg": 45
   },
   "limites": {
-    "_comentario": "faixa permitida da ponta no plano do braço (a medir; o Arduino também deve limitar)",
-    "x_cm": [0, 33],
-    "y_cm": [-12, 33],
-    "base_deg": [0, 180]
+    "_comentario": "faixa permitida de cada junta (a medir; o Arduino também deve limitar)",
+    "base_deg": [0, 180],
+    "ombro_deg": [0, 180],
+    "cotovelo_deg": [-150, 150]
   },
   "garra_por_segundo": 80,
   "arena_simulada": {
@@ -22,17 +22,17 @@
     "v_max_m_s": 0.3,
     "w_max_rad_s": 1.8
   },
-  "ponta_inicial": {
+  "juntas_inicial": {
     "_comentario": "usada só se o Arduino não responder à pergunta Q",
-    "x_cm": 15,
-    "y_cm": 10,
-    "base_deg": 90
+    "base_deg": 90,
+    "ombro_deg": 60,
+    "cotovelo_deg": 90
   },
   "recolher": {
     "_comentario": "posição do botão A (a medir)",
-    "x_cm": 10,
-    "y_cm": 15,
-    "base_deg": 90
+    "base_deg": 90,
+    "ombro_deg": 110,
+    "cotovelo_deg": -140
   },
   "ferramentas": ["pinca_1", "pinca_2", "vassoura"]
 }

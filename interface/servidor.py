@@ -521,7 +521,7 @@ class LigacaoPi(threading.Thread):
     O navegador lê o controle e faz POST /api/controle; aqui o estado mais novo vai ao Pi 20x por
     segundo. Se o navegador parar de mandar (aba fechada, controle desconectado) ou a parada de
     emergência estiver ativa, vai um pedido de parada; o Pi também para sozinho após 0,5 s sem nada.
-    Ao conectar, pergunta ao Pi (e ele ao Arduino) onde a ponta do braço está.
+    Ao conectar, pergunta ao Pi (e ele ao Arduino) os ângulos atuais das juntas do braço.
     """
 
     def __init__(self, url):
@@ -554,7 +554,7 @@ class LigacaoPi(threading.Thread):
             return None, "sem comando do navegador"
         if c.get("stop"):
             return {"stop": True}, "parada pedida no controle"
-        return {k: c.get(k) for k in ("vel", "ponta", "garra", "ferramenta")} | {"stop": False}, None
+        return {k: c.get(k) for k in ("vel", "juntas", "garra", "ferramenta")} | {"stop": False}, None
 
     async def _sessao(self):
         from websockets.asyncio.client import connect
@@ -927,8 +927,10 @@ class Handler(BaseHTTPRequestHandler):
             sim = CONTROLE_CFG["arena_simulada"]
             lin, ang = (c.get("vel") or [0, 0]) if not c.get("stop") else (0, 0)
             simulador.comando({"tipo": "conducao", "v": lin * sim["v_max_m_s"], "w": ang * sim["w_max_rad_s"]})
-            if "ponta" in c:
-                simulador.comando({"tipo": "braco", "base": c["ponta"][2], "garra": c.get("garra"),
+            if "juntas" in c:
+                base, ombro, cotovelo = c["juntas"]
+                simulador.comando({"tipo": "braco", "base": base, "ombro": ombro, "cotovelo": cotovelo,
+                                   "garra": c.get("garra"),
                                    "ferramenta": c.get("ferramenta")})
             if ligacao_pi is None:
                 return self.enviar_json({"ok": False, "erro": "servidor iniciado sem --pi-ws (só o mapa simulado se move)"})
