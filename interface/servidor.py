@@ -923,8 +923,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/visao":
             return self.enviar_json(ajustar_visao(c))
         if self.path == "/api/controle":
+            # o mapa da arena (telemetria simulada) anda com o mesmo comando, com ou sem o Pi
+            sim = CONTROLE_CFG["arena_simulada"]
+            lin, ang = (c.get("vel") or [0, 0]) if not c.get("stop") else (0, 0)
+            simulador.comando({"tipo": "conducao", "v": lin * sim["v_max_m_s"], "w": ang * sim["w_max_rad_s"]})
+            if "ponta" in c:
+                simulador.comando({"tipo": "braco", "base": c["ponta"][2], "garra": c.get("garra"),
+                                   "ferramenta": c.get("ferramenta")})
             if ligacao_pi is None:
-                return self.enviar_json({"ok": False, "erro": "servidor iniciado sem --pi-ws"})
+                return self.enviar_json({"ok": False, "erro": "servidor iniciado sem --pi-ws (só o mapa simulado se move)"})
             ligacao_pi.receber(c)
             return self.enviar_json({"ok": True})
         if self.path == "/api/serial":

@@ -17,6 +17,11 @@
     "base_deg": [0, 180]
   },
   "garra_por_segundo": 80,
+  "arena_simulada": {
+    "_comentario": "só para o mapa da arena da interface (telemetria simulada): linear/angular 1.0 viram estas velocidades",
+    "v_max_m_s": 0.3,
+    "w_max_rad_s": 1.8
+  },
   "ponta_inicial": {
     "_comentario": "usada só se o Arduino não responder à pergunta Q",
     "x_cm": 15,

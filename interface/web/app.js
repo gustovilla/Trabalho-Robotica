@@ -493,6 +493,49 @@ sse.onerror = () => {
 const lat = { canvas: $("c-lateral"), arrastando: null };
 lat.tela = prepararCanvas(lat.canvas, desenharLateral);
 
+function desenharAlvoControle(ctx, g, c) {
+  const [tx, ty] = g.px(c.ponta.x_cm, c.ponta.y_cm);
+  const dir = Math.atan2(ty - g.ombro[1], tx - g.ombro[0]); // direção ombro -> alvo, na tela
+  // alcance: linha tracejada do ombro até o alvo
+  ctx.strokeStyle = cor("--texto-2");
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 6]);
+  ctx.beginPath(); ctx.moveTo(...g.ombro); ctx.lineTo(tx, ty); ctx.stroke();
+  ctx.setLineDash([]);
+  // ferramenta no alvo: dedos abrindo/fechando com a garra, ou a vassoura
+  if (ui.braco.ferramenta !== "vassoura") {
+    const abertura = rad(35 * (1 - c.garra / 100) + 4);
+    ctx.strokeStyle = cor("--texto");
+    ctx.lineWidth = 3;
+    for (const sinal of [1, -1]) {
+      const a = dir + sinal * abertura;
+      ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(tx + 22 * Math.cos(a), ty + 22 * Math.sin(a)); ctx.stroke();
+    }
+  } else {
+    const a = dir + Math.PI / 2;
+    ctx.strokeStyle = cor("--alerta");
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(tx + 16 * Math.cos(a), ty + 16 * Math.sin(a)); ctx.lineTo(tx - 16 * Math.cos(a), ty - 16 * Math.sin(a));
+    ctx.stroke();
+  }
+  // alvo
+  ctx.strokeStyle = cor(c.modo === "garra" ? "--alerta" : "--texto-2");
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(tx, ty, 9, 0, 2 * Math.PI);
+  ctx.moveTo(tx - 15, ty); ctx.lineTo(tx + 15, ty);
+  ctx.moveTo(tx, ty - 15); ctx.lineTo(tx, ty + 15);
+  ctx.stroke();
+  // ombro
+  ctx.fillStyle = cor("--painel");
+  ctx.strokeStyle = cor("--texto");
+  ctx.beginPath(); ctx.arc(...g.ombro, 7, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = cor("--texto-2");
+  ctx.font = "11px " + cor("--mono");
+  ctx.fillText("controle de Xbox · ponta (cinemática no Arduino)", 8, 14);
+}
+
 function geometriaLateral() {
   const w = lat.tela.largura(), h = lat.tela.altura();
   const alcance = BRACO.L1_cm + BRACO.L2_cm;
@@ -526,6 +569,14 @@ function desenharLateral() {
   ctx.arc(...g.ombro, (BRACO.L1_cm + BRACO.L2_cm) * g.s, -Math.PI, 0.25);
   ctx.stroke();
   ctx.setLineDash([]);
+
+  // com o controle de Xbox conectado, o braço é comandado pela ponta (x, y) e a cinemática é do
+  // Arduino: desenha o alvo da ponta e a garra nele, sem inventar os ângulos dos elos
+  const c = window.controleBraco?.();
+  if (c) {
+    desenharAlvoControle(ctx, g, c);
+    return;
+  }
 
   // alvo da cinemática inversa
   if (ui.cinematica === "inversa" && ui.alvo) {
@@ -1021,8 +1072,12 @@ function lerControle() {
   const dt = Math.min(0.2, (agora - ctl.t) / 1000);
   ctl.t = agora;
   if (!gp || !ctl.cfg || !ctl.ponta) {
-    if (ctl.conectado) postarControle({ stop: true }); // controle sumiu: parada imediata
-    ctl.conectado = false;
+    if (ctl.conectado) {
+      postarControle({ stop: true }); // controle sumiu: parada imediata
+      ctl.conectado = false;
+      ctl.vel = [0, 0];
+      refletirNaInterface(); // o painel do braço volta ao modo do mouse
+    }
     mostrarControle();
     return;
   }
@@ -1069,6 +1124,7 @@ function lerControle() {
   }
   ctl.antes = gp.buttons.map((b) => b.pressed);
   ctl.vel = [linear, angular];
+  refletirNaInterface();
 
   // como o resto da interface: o robô só é comandado no modo Manual e sem parada de emergência
   if (ui.modo === "MANUAL" && !ui.estop) {
@@ -1082,6 +1138,39 @@ function lerControle() {
     });
   }
   mostrarControle();
+}
+
+// o desenho do braço (vista lateral) usa isto para mostrar o alvo da ponta em vez dos elos
+window.controleBraco = () =>
+  ctl.conectado && ctl.ponta ? { ponta: ctl.ponta, garra: ctl.garra, modo: ctl.modo } : null;
+
+// mostra nos painéis que já existiam o que o controle está fazendo: braço (alvo da ponta, base,
+// garra, ferramenta) e condução (setas e v/ω); o mapa da arena anda pela telemetria simulada,
+// que o servidor alimenta com o mesmo comando (POST /api/controle)
+function refletirNaInterface() {
+  if (ctl.conectado) {
+    ui.braco.base = ctl.ponta.base_deg;
+    ui.braco.garra = Math.round(ctl.garra);
+    ui.braco.ferramenta = ctl.cfg.ferramentas[ctl.ferramenta];
+    $("rng-garra").value = ui.braco.garra;
+    $("rng-garra").disabled = ui.braco.ferramenta === "vassoura";
+    $("sel-ferramenta").value = ui.braco.ferramenta;
+  }
+  desenharLateral();
+  desenharTopo();
+  atualizarLeituras();
+  if (ctl.conectado) {
+    const p = ctl.ponta;
+    $("l-ponta").textContent = `x ${p.x_cm.toFixed(1)} · y ${p.y_cm.toFixed(1)} cm (controle)`;
+    $("l-alvo").textContent = `x ${p.x_cm.toFixed(1)} · y ${p.y_cm.toFixed(1)} cm`;
+    $("l-ombro").textContent = "— (Arduino)";
+    $("l-cotovelo").textContent = "— (Arduino)";
+  }
+  const [l, a] = ctl.vel ?? [0, 0];
+  const setas = { frente: l > 0.05, re: l < -0.05, esq: a > 0.05, dir: a < -0.05 };
+  document.querySelectorAll("[data-dir]").forEach((b) =>
+    b.classList.toggle("pressionado", teclas.has(b.dataset.dir) || (ctl.conectado && setas[b.dataset.dir])));
+  if (ctl.conectado && (l || a)) $("l-cmd").textContent = `controle: linear ${l.toFixed(2)} · giro ${a.toFixed(2)}`;
 }
 
 function mostrarControle() {
