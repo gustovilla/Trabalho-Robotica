@@ -223,6 +223,46 @@
     </div>
     <div class="trava" id="trava-conducao"><span>Disponível no modo <b>Manual</b></span></div>
   </section>
+
+  <!-- ======================================================= controle de Xbox -->
+  <section class="bloco controle">
+    <div class="bloco-topo">
+      <h2>Controle de Xbox</h2>
+      <div class="selos">
+        <span id="selo-gamepad" class="selo">Controle</span>
+        <span id="selo-pi" class="selo">Raspberry (WebSocket)</span>
+      </div>
+    </div>
+    <div class="controle-corpo">
+      <div class="controle-estado">
+        <div id="c-modo" class="c-modo">—</div>
+        <dl class="leituras mono">
+          <dt>Andar</dt><dd id="c-vel">linear 0.00 · giro 0.00</dd>
+          <dt>Ponta</dt><dd id="c-ponta">—</dd>
+          <dt>Base</dt><dd id="c-base">—</dd>
+          <dt>Garra</dt><dd id="c-garra">—</dd>
+          <dt>Ferramenta</dt><dd id="c-ferr">—</dd>
+        </dl>
+        <p class="mono pequeno" id="c-pi">—</p>
+        <p class="dica" id="c-aviso">Conecte o controle e aperte qualquer botão.</p>
+      </div>
+      <table class="mapa-controle">
+        <thead><tr><th>Botão</th><th>Carrinho</th><th>Garra</th></tr></thead>
+        <tbody>
+          <tr><td>View ⧉</td><td colspan="2">alterna carrinho ↔ garra</td></tr>
+          <tr><td>RT</td><td>frente</td><td>fecha a garra</td></tr>
+          <tr><td>LT</td><td>ré</td><td>abre a garra</td></tr>
+          <tr><td>Anal. esq. ←→</td><td>girar</td><td>base (±45° do ponto parado)</td></tr>
+          <tr><td>Anal. esq. ↑↓</td><td>—</td><td>ponta à frente/atrás (x)</td></tr>
+          <tr><td>Anal. dir. ↑↓</td><td>—</td><td>ponta sobe/desce (y)</td></tr>
+          <tr><td>Y</td><td>—</td><td>próxima ferramenta</td></tr>
+          <tr><td>A</td><td>—</td><td>Recolher</td></tr>
+          <tr><td>B</td><td colspan="2"><b>PARAR</b> (emergência)</td></tr>
+          <tr><td>Menu ≡</td><td colspan="2">Manual ↔ Autônomo</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
 </main>
 
 <div id="aviso" class="aviso-flutuante" hidden></div>

@@ -1,0 +1,33 @@
+{
+  "_comentario": "Controle de Xbox (interface) e comandos ao Raspberry. Valores marcados 'a medir' devem ser ajustados quando o braço estiver impresso.",
+  "pi_ws": "ws://192.168.1.159:8765",
+  "frequencia_hz": 20,
+  "timeout_parada_s": 0.5,
+  "zona_morta": 0.12,
+  "ancora": {
+    "_comentario": "analógico no máximo = deslocamento a partir do ponto onde a ponta parou (a medir)",
+    "x_cm": 8,
+    "y_cm": 8,
+    "base_deg": 45
+  },
+  "limites": {
+    "_comentario": "faixa permitida da ponta no plano do braço (a medir; o Arduino também deve limitar)",
+    "x_cm": [0, 33],
+    "y_cm": [-12, 33],
+    "base_deg": [0, 180]
+  },
+  "garra_por_segundo": 80,
+  "ponta_inicial": {
+    "_comentario": "usada só se o Arduino não responder à pergunta Q",
+    "x_cm": 15,
+    "y_cm": 10,
+    "base_deg": 90
+  },
+  "recolher": {
+    "_comentario": "posição do botão A (a medir)",
+    "x_cm": 10,
+    "y_cm": 15,
+    "base_deg": 90
+  },
+  "ferramentas": ["pinca_1", "pinca_2", "vassoura"]
+}

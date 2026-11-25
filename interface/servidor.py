@@ -22,6 +22,7 @@ os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS",
                       "fflags;nobuffer|flags;low_delay|probesize;32768|analyzeduration;0|threads;1")
 
 import argparse
+import asyncio
 import json
 import math
 import mimetypes
@@ -67,6 +68,9 @@ ap.add_argument("--envio-quadros", type=int, default=5,
                 help="inferências seguidas com a mesma classe antes de mandar (evita mandar um falso positivo isolado)")
 ap.add_argument("--calibracao", default=str(Path(__file__).parent.parent / "visao" / "calibracao_camera.json"),
                 help="calibração da câmera (para o ângulo de cada artefato em relação ao robô)")
+ap.add_argument("--pi-ws", metavar="URL", nargs="?", const="config",
+                help="mandar os comandos do controle de Xbox ao Raspberry por WebSocket (pi/comandos_pi.py); "
+                     "sem URL usa a de config/controle.json")
 ap.add_argument("--serial", metavar="PORTA",
                 help="TESTE: Arduino direto pela USB deste PC (ex.: /dev/ttyUSB0); troca o pad por sliders por roda")
 ap.add_argument("--baud", type=int, default=115200, help="velocidade da serial do --serial")
@@ -506,6 +510,101 @@ class PublicadorVideo(threading.Thread):
 
 publicador_video = None
 
+
+# ------------------------------------------------------------------- controle de Xbox -> Raspberry
+CONTROLE_CFG = json.loads((Path(__file__).resolve().parent.parent / "config" / "controle.json").read_text(encoding="utf-8"))
+
+
+class LigacaoPi(threading.Thread):
+    """Leva ao Raspberry (pi/comandos_pi.py, WebSocket) o estado do controle que o navegador manda.
+
+    O navegador lê o controle e faz POST /api/controle; aqui o estado mais novo vai ao Pi 20x por
+    segundo. Se o navegador parar de mandar (aba fechada, controle desconectado) ou a parada de
+    emergência estiver ativa, vai um pedido de parada; o Pi também para sozinho após 0,5 s sem nada.
+    Ao conectar, pergunta ao Pi (e ele ao Arduino) onde a ponta do braço está.
+    """
+
+    def __init__(self, url):
+        super().__init__(daemon=True)
+        self.url = url
+        self.trava = threading.Lock()
+        self.comando = None  # último estado vindo do navegador
+        self.t_comando = 0.0
+        self.conectado = False
+        self.status_pi = None
+        self.posicao = None  # {"ponta": [...], "erro": ...} da última pergunta
+        self.enviados = 0
+        self.parado_por = None
+
+    def receber(self, c):
+        with self.trava:
+            self.comando, self.t_comando = c, time.monotonic()
+
+    def info(self):
+        with self.trava:
+            return {"url": self.url, "conectado": self.conectado, "status_pi": self.status_pi,
+                    "posicao": self.posicao, "enviados": self.enviados, "parado_por": self.parado_por}
+
+    def _mensagem(self):
+        with self.trava:
+            c, idade = self.comando, time.monotonic() - self.t_comando
+        if simulador.estop:
+            return {"stop": True}, "parada de emergência"
+        if c is None or idade > 0.3:
+            return None, "sem comando do navegador"
+        if c.get("stop"):
+            return {"stop": True}, "parada pedida no controle"
+        return {k: c.get(k) for k in ("vel", "ponta", "garra", "ferramenta")} | {"stop": False}, None
+
+    async def _sessao(self):
+        from websockets.asyncio.client import connect
+
+        async with connect(self.url, open_timeout=3, ping_interval=1, ping_timeout=2) as ws:
+            self.conectado = True
+            print(f"controle: conectado ao Pi em {self.url}", flush=True)
+            await ws.send(json.dumps({"tipo": "posicao?"}))
+
+            async def ouvir():
+                async for bruto in ws:
+                    m = json.loads(bruto)
+                    if m.get("tipo") == "status":
+                        self.status_pi = m
+                    elif m.get("tipo") == "posicao":
+                        self.posicao = m
+
+            tarefa = asyncio.create_task(ouvir())
+            seq, parada_enviada = 0, False
+            try:
+                while not tarefa.done():
+                    msg, motivo = self._mensagem()
+                    self.parado_por = motivo
+                    if msg is not None and (not msg["stop"] or not parada_enviada):
+                        seq += 1
+                        await ws.send(json.dumps(msg | {"seq": seq, "t": time.time()}))
+                        self.enviados += 1
+                        parada_enviada = msg["stop"]
+                    elif msg is None and not parada_enviada:
+                        await ws.send(json.dumps({"stop": True, "seq": seq}))  # uma vez; o Pi para sozinho depois
+                        parada_enviada = True
+                    await asyncio.sleep(1 / CONTROLE_CFG["frequencia_hz"])
+            finally:
+                tarefa.cancel()
+
+    def run(self):
+        while True:
+            try:
+                asyncio.run(self._sessao())
+            except Exception as e:
+                if self.conectado:
+                    print(f"controle: conexão com o Pi caiu ({e})", flush=True)
+            self.conectado = False
+            time.sleep(1)
+
+
+ligacao_pi = None
+if args.pi_ws:
+    ligacao_pi = LigacaoPi(CONTROLE_CFG["pi_ws"] if args.pi_ws == "config" else args.pi_ws)  # inicia no __main__
+
 fontes = {}
 for i, item in enumerate(args.video or ["Câmera frontal (teste)=teste", "Câmera satélite (teste)=teste2"]):
     nome, _, fonte = item.partition("=")
@@ -788,6 +887,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.enviar_json([f.info() for f in fontes.values()])
         if caminho == "/api/fotos":
             return self.enviar_json(contar_fotos())
+        if caminho == "/api/controle":
+            return self.enviar_json({"config": CONTROLE_CFG,
+                                     "pi": ligacao_pi.info() if ligacao_pi is not None else None})
         if caminho == "/api/telemetria":
             return self.stream_telemetria()
         if caminho == "/api/serial":
@@ -812,7 +914,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(corpo)
 
     def do_POST(self):
-        if self.path not in ("/api/comando", "/api/foto", "/api/visao", "/api/serial"):
+        if self.path not in ("/api/comando", "/api/foto", "/api/visao", "/api/serial", "/api/controle"):
             return self.send_error(404)
         try:
             c = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
@@ -820,6 +922,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.enviar_json({"ok": False, "erro": "JSON inválido"}, 400)
         if self.path == "/api/visao":
             return self.enviar_json(ajustar_visao(c))
+        if self.path == "/api/controle":
+            if ligacao_pi is None:
+                return self.enviar_json({"ok": False, "erro": "servidor iniciado sem --pi-ws"})
+            ligacao_pi.receber(c)
+            return self.enviar_json({"ok": True})
         if self.path == "/api/serial":
             return self.enviar_json(comando_serial(c))
         self.enviar_json(tratar_comando(c) if self.path == "/api/comando" else tirar_foto(c))
@@ -856,6 +963,7 @@ class Handler(BaseHTTPRequestHandler):
                 d["visao"] = detector.info() if detector is not None else None
                 d["juiz"] = envio_juiz.info() if envio_juiz is not None else None
                 d["serial"] = ponte is not None
+                d["controle"] = ligacao_pi.info() if ligacao_pi is not None else None
                 self.wfile.write(f"data: {json.dumps(d, ensure_ascii=False)}\n\n".encode())
                 self.wfile.flush()
                 time.sleep(0.1)
@@ -871,6 +979,9 @@ if __name__ == "__main__":
     if args.competicao:
         envio_juiz = EnvioJuiz(args.competicao, args.equipe)
         print(f"juiz: detecções para {args.competicao} ({'automático' if args.envio_auto else 'só pelo botão Enviar'})")
+    if ligacao_pi is not None:
+        ligacao_pi.start()
+        print(f"controle de Xbox -> Pi em {ligacao_pi.url}")
     if args.publicar_video:
         if not args.competicao or args.publicar_video not in fontes:
             raise SystemExit("--publicar-video precisa de --competicao e de um id de vídeo existente")

@@ -351,6 +351,7 @@ function receberTelemetria(d) {
   if (rastro.length > 600) rastro.shift();
   atualizarInfoVideos(d.videos);
   atualizarVisao(d.visao, d.juiz);
+  atualizarControlePi(d.controle);
 }
 
 // ------------------------------------------------------------------------- reconhecimento (YOLO)
@@ -945,3 +946,194 @@ function iniciarSerial() {
   setInterval(lerSerial, 200);
   lerSerial();
 }
+
+// --------------------------------------------------------------------------------- controle de Xbox
+// Lido pela API de gamepad do navegador; o estado vai ao servidor (POST /api/controle) 20x por segundo
+// e de lá ao Raspberry por WebSocket (pi/comandos_pi.py). Mapeamento combinado com a equipe:
+//   View: carrinho <-> garra   B: PARAR   Menu: Manual <-> Autônomo
+//   carrinho: RT frente, LT ré, analógico esq. ←→ gira
+//   garra: analógico esq. ↑↓ = x (alcance), dir. ↑↓ = y (altura), esq. ←→ = base, RT fecha, LT abre,
+//          Y próxima ferramenta, A recolher
+// Ponta e base usam "âncora relativa": o analógico desloca a partir do ponto onde a ponta parou; ao
+// soltar, ela fica ali e esse ponto vira o novo centro (sem saltos).
+const BOTAO = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7, VIEW: 8, MENU: 9 };
+const ctl = {
+  cfg: null,
+  modo: "carrinho",
+  ponta: null, // {x_cm, y_cm, base_deg}
+  ancora: null,
+  garra: 0,
+  ferramenta: 0,
+  antes: [], // botões apertados no ciclo anterior (para detectar o toque)
+  t: performance.now(),
+  mexeu: false, // o operador já mexeu na ponta (não sobrescrever com a posição vinda do Arduino)
+  conectado: false,
+  enviando: false,
+};
+
+fetch("/api/controle").then((r) => r.json()).then((r) => {
+  ctl.cfg = r.config;
+  const p = r.config.ponta_inicial;
+  ctl.ponta = { x_cm: p.x_cm, y_cm: p.y_cm, base_deg: p.base_deg };
+  ctl.ancora = { ...ctl.ponta };
+  ctl.ferramenta = 0;
+  mostrarControle();
+}).catch(() => {});
+
+const limitar2 = (v, [a, b]) => Math.min(b, Math.max(a, v));
+
+function zonaMorta(v) {
+  const dz = ctl.cfg?.zona_morta ?? 0.12;
+  return Math.abs(v) < dz ? 0 : Math.sign(v) * (Math.abs(v) - dz) / (1 - dz);
+}
+
+// eixo com âncora: solto -> fica onde está e vira o centro; inclinado -> centro + v * alcance
+function eixoAncorado(nome, v, alcance) {
+  if (v === 0) {
+    ctl.ancora[nome] = ctl.ponta[nome];
+    return;
+  }
+  ctl.mexeu = true;
+  ctl.ponta[nome] = limitar2(ctl.ancora[nome] + v * alcance, ctl.cfg.limites[nome]);
+}
+
+function tocou(gp, b) {
+  return gp.buttons[b]?.pressed && !ctl.antes[b];
+}
+
+async function postarControle(estado) {
+  try {
+    const r = await fetch("/api/controle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(estado),
+    }).then((x) => x.json());
+    ctl.enviando = r.ok;
+    if (!r.ok) $("c-aviso").textContent = r.erro;
+  } catch {
+    ctl.enviando = false;
+  }
+}
+
+function lerControle() {
+  const gp = [...(navigator.getGamepads?.() ?? [])].find((p) => p && p.connected);
+  const agora = performance.now();
+  const dt = Math.min(0.2, (agora - ctl.t) / 1000);
+  ctl.t = agora;
+  if (!gp || !ctl.cfg || !ctl.ponta) {
+    if (ctl.conectado) postarControle({ stop: true }); // controle sumiu: parada imediata
+    ctl.conectado = false;
+    mostrarControle();
+    return;
+  }
+  ctl.conectado = true;
+  ctl.nome = gp.id;
+
+  // botões que valem nos dois modos
+  if (tocou(gp, BOTAO.B) && !ui.estop) enviar({ tipo: "estop", ativo: true });
+  if (tocou(gp, BOTAO.VIEW)) ctl.modo = ctl.modo === "carrinho" ? "garra" : "carrinho";
+  if (tocou(gp, BOTAO.MENU)) {
+    if (ui.estop) aviso("Libere a parada de emergência antes de trocar o modo");
+    else enviar({ tipo: "modo", modo: ui.modo === "MANUAL" ? "AUTONOMO" : "MANUAL" });
+  }
+
+  const rt = gp.buttons[BOTAO.RT]?.value ?? 0;
+  const lt = gp.buttons[BOTAO.LT]?.value ?? 0;
+  const lx = zonaMorta(gp.axes[0] ?? 0);
+  const ly = zonaMorta(gp.axes[1] ?? 0);
+  const ry = zonaMorta(gp.axes[3] ?? 0);
+  let linear = 0;
+  let angular = 0;
+
+  if (ctl.modo === "carrinho") {
+    linear = rt - lt;
+    angular = -lx; // contrato: angular + = girar à esquerda; analógico para a direita gira à direita
+    ctl.ancora = { ...ctl.ponta }; // garra parada enquanto dirige
+  } else {
+    const a = ctl.cfg.ancora;
+    eixoAncorado("x_cm", -ly, a.x_cm); // analógico para cima = ponta à frente
+    eixoAncorado("y_cm", -ry, a.y_cm); // para cima = ponta sobe
+    eixoAncorado("base_deg", -lx, a.base_deg); // para a direita = gira para a direita (ângulo menor)
+    ctl.garra = limitar2(ctl.garra + (rt - lt) * ctl.cfg.garra_por_segundo * dt, [0, 100]);
+    if (tocou(gp, BOTAO.Y)) {
+      ctl.ferramenta = (ctl.ferramenta + 1) % ctl.cfg.ferramentas.length;
+      aviso(`Ferramenta: ${ctl.cfg.ferramentas[ctl.ferramenta]}`);
+    }
+    if (tocou(gp, BOTAO.A)) {
+      const r = ctl.cfg.recolher;
+      ctl.ponta = { x_cm: r.x_cm, y_cm: r.y_cm, base_deg: r.base_deg };
+      ctl.ancora = { ...ctl.ponta };
+      ctl.mexeu = true;
+      aviso("Recolher");
+    }
+  }
+  ctl.antes = gp.buttons.map((b) => b.pressed);
+  ctl.vel = [linear, angular];
+
+  // como o resto da interface: o robô só é comandado no modo Manual e sem parada de emergência
+  if (ui.modo === "MANUAL" && !ui.estop) {
+    const p = ctl.ponta;
+    postarControle({
+      vel: [+linear.toFixed(3), +angular.toFixed(3)],
+      ponta: [+p.x_cm.toFixed(1), +p.y_cm.toFixed(1), +p.base_deg.toFixed(1)],
+      garra: Math.round(ctl.garra),
+      ferramenta: ctl.cfg.ferramentas[ctl.ferramenta],
+      stop: false,
+    });
+  }
+  mostrarControle();
+}
+
+function mostrarControle() {
+  $("selo-gamepad").classList.toggle("on", ctl.conectado);
+  $("selo-gamepad").textContent = ctl.conectado ? "Controle conectado" : "Controle desconectado";
+  const m = $("c-modo");
+  m.textContent = ctl.conectado ? (ctl.modo === "carrinho" ? "MODO CARRINHO" : "MODO GARRA") : "—";
+  m.className = "c-modo" + (ctl.conectado ? " " + ctl.modo : "");
+  const v = ctl.vel ?? [0, 0];
+  $("c-vel").textContent = `linear ${v[0].toFixed(2)} · giro ${v[1].toFixed(2)}`;
+  if (ctl.ponta) {
+    $("c-ponta").textContent = `x ${ctl.ponta.x_cm.toFixed(1)} cm · y ${ctl.ponta.y_cm.toFixed(1)} cm`;
+    $("c-base").textContent = `${ctl.ponta.base_deg.toFixed(0)}°`;
+  }
+  $("c-garra").textContent = `${Math.round(ctl.garra)}% fechada`;
+  $("c-ferr").textContent = ctl.cfg ? ctl.cfg.ferramentas[ctl.ferramenta] : "—";
+  if (ctl.conectado) {
+    $("c-aviso").textContent = ui.modo !== "MANUAL" || ui.estop
+      ? "Robô fora do modo Manual (ou em parada): o controle não move nada. Menu = Manual."
+      : `Comandando · ${ctl.nome}`;
+  }
+}
+
+// posição inicial da ponta vem do Arduino (pergunta Q); status da ligação com o Pi
+function atualizarControlePi(c) {
+  const selo = $("selo-pi");
+  if (!c) {
+    selo.textContent = "Pi: servidor sem --pi-ws";
+    selo.classList.remove("on");
+    $("c-pi").textContent = "Inicie a interface com --pi-ws para mandar os comandos ao Raspberry.";
+    return;
+  }
+  selo.textContent = c.conectado ? "Raspberry conectado" : "Raspberry desconectado";
+  selo.classList.toggle("on", c.conectado);
+  const s = c.status_pi;
+  $("c-pi").textContent = !c.conectado
+    ? `tentando ${c.url} …`
+    : `serial: ${s?.serial ? s.porta : "sem Arduino"} · último: ${s?.ultimo_tx ?? "—"}` +
+      (c.parado_por ? ` · parado (${c.parado_por})` : "");
+  const pos = c.posicao?.ponta;
+  if (pos && ctl.ponta && !ctl.mexeu) {
+    ctl.ponta = { x_cm: pos[0], y_cm: pos[1], base_deg: pos[2] };
+    ctl.ancora = { ...ctl.ponta };
+  }
+}
+
+window.addEventListener("gamepadconnected", (e) => aviso(`Controle conectado: ${e.gamepad.id}`));
+window.addEventListener("gamepaddisconnected", () => {
+  postarControle({ stop: true });
+  aviso("Controle desconectado: robô parado");
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) postarControle({ stop: true }); // aba escondida: o navegador para de ler o controle
+});
+setInterval(lerControle, 50);
