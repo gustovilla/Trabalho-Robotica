@@ -6,16 +6,20 @@ o estado inteiro do controle em JSON:
      "ferramenta": "pinca_1"|"pinca_2"|"vassoura", "stop": false, "seq": n}
 linear/angular em -1..1 (angular + = girar à esquerda, como no contrato). Também aceita
 {"tipo": "posicao?"}, que pergunta ao Arduino os ângulos atuais das juntas.
-Ângulos na convenção da interface (interface/web/cinematica.js): base 0-180 (90 = frente), ombro em
-relação à horizontal, cotovelo em relação ao elo 1. A conversão para o PWM de cada servo é do Arduino.
+Os ângulos são os dos próprios servos (0-180). O Arduino é quem sabe onde o braço está: ele informa
+(JUNTAS, ao ligar e quando perguntado), o Pi guarda e repassa à ground station no status, e a
+interface começa dali.
 
-Protocolo serial com o Arduino (115200 baud, uma linha por comando):
-    M <esq> <dir>               motores, -255..255 (já existe no firmware motores_encoders_serial)
-    S                           para tudo           (já existe)
-    J <base> <ombro> <cotovelo> ângulos das juntas em graus (cinemática direta)     (A IMPLEMENTAR)
-    G <0..100>                  garra, 0 aberta / 100 fechada                         (A IMPLEMENTAR)
-    T <0|1|2>                   ferramenta montada: pinça 1, pinça 2, vassoura       (A IMPLEMENTAR)
-    Q                           pergunta as juntas; resposta: JUNTAS <base> <ombro> <cotovelo>  (A IMPLEMENTAR)
+Protocolo serial com o Arduino (firmware arduino/rover_mega, 115200 baud, uma linha por comando):
+    M <esq> <dir>               motores, -255..255
+    S                           para os motores
+    J <base> <ombro> <cotovelo> ângulos dos servos, 0-180 graus
+    G <0..100>                  garra, 0 aberta / 100 fechada
+    F <0|1|2>                   ferramenta montada: pinça 1, pinça 2, vassoura
+    Q                           pergunta; respostas: JUNTAS <base> <ombro> <cotovelo>
+                                                     GARRA <0..100> FERRAMENTA <0|1|2>
+    V 0                         mandado ao abrir a serial: sem "OK ..." a cada comando
+O Arduino também manda E <cont_esq> <cont_dir> <vel_esq> <vel_dir> (encoders), repassado no status.
 
 Segurança: se nenhum comando chegar por 0,5 s (ou o PC desconectar), manda S.
 
@@ -55,6 +59,10 @@ class Arduino(threading.Thread):
         self.trava = threading.Lock()
         self.respostas = queue.Queue()
         self.ultimo_tx = None
+        # o que o Arduino informou por último (repassado à ground station no status)
+        self.juntas = None
+        self.garra = None
+        self.encoders = None
 
     def _abrir(self):
         if self.porta_pedida == "nenhuma":
@@ -71,6 +79,7 @@ class Arduino(threading.Thread):
             self.ser = serial.Serial(porta, self.baud, timeout=0.2)
             self.porta = porta
             time.sleep(2)  # abrir a porta reinicia o Arduino
+            self.ser.write(b"V 0\n")  # sem "OK ..." a cada comando (chegam 20 por segundo)
             print(f"serial: {porta} aberta", flush=True)
         except Exception as e:
             print(f"serial: não abriu {porta} ({e})", flush=True)
@@ -80,8 +89,10 @@ class Arduino(threading.Thread):
         self.ultimo_tx = linha
         with self.trava:
             if self.ser is None:
-                if self.porta_pedida == "nenhuma":
-                    print(f"[sem serial] {linha}", flush=True)
+                # sem Arduino: registra o que mandaria (linhas iguais seguidas, como o M a 20 Hz, uma vez só)
+                if linha != getattr(self, "_ultima_registrada", None):
+                    print(f"[sem Arduino] {linha}", flush=True)
+                    self._ultima_registrada = linha
                 return False
             try:
                 self.ser.write((linha + "\n").encode("ascii"))
@@ -109,9 +120,21 @@ class Arduino(threading.Thread):
             while b"\n" in buf:
                 linha, buf = buf.split(b"\n", 1)
                 texto = linha.decode("ascii", "replace").strip()
-                if texto.startswith("JUNTAS"):
-                    self.respostas.put(texto)
-                elif texto and not texto.startswith("E "):  # E = encoders, chegam o tempo todo
+                partes = texto.split()
+                try:
+                    if texto.startswith("JUNTAS") and len(partes) == 4:
+                        self.juntas = [int(v) for v in partes[1:]]
+                        self.respostas.put(self.juntas)
+                        continue
+                    if texto.startswith("GARRA") and len(partes) == 4:
+                        self.garra = {"pct": int(partes[1]), "ferramenta": int(partes[3])}
+                        continue
+                    if texto.startswith("E ") and len(partes) == 5:  # encoders, chegam o tempo todo
+                        self.encoders = [int(v) for v in partes[1:]]
+                        continue
+                except ValueError:
+                    pass
+                if texto:
                     print(f"arduino: {texto}", flush=True)
 
     def perguntar_posicao(self, espera=1.0):
@@ -120,9 +143,8 @@ class Arduino(threading.Thread):
         if not self.enviar("Q"):
             return None
         try:
-            _, x, y, b = self.respostas.get(timeout=espera).split()
-            return [float(x), float(y), float(b)]
-        except (queue.Empty, ValueError):
+            return self.respostas.get(timeout=espera)
+        except queue.Empty:
             return None
 
 
@@ -160,7 +182,7 @@ class Estado:
                 arduino.enviar(f"G {g}")
         if m.get("ferramenta") in FERRAMENTAS and m["ferramenta"] != self.ferramenta:
             self.ferramenta = m["ferramenta"]
-            arduino.enviar(f"T {FERRAMENTAS.index(self.ferramenta)}")
+            arduino.enviar(f"F {FERRAMENTAS.index(self.ferramenta)}")
 
     def parar(self, motivo):
         if not self.parado:
@@ -186,7 +208,8 @@ async def atender(ws):
         while True:
             await ws.send(json.dumps({"tipo": "status", "serial": arduino.ser is not None,
                                       "porta": arduino.porta, "ultimo_tx": arduino.ultimo_tx,
-                                      "parado": estado.parado}))
+                                      "parado": estado.parado, "juntas_arduino": arduino.juntas,
+                                      "garra_arduino": arduino.garra, "encoders": arduino.encoders}))
             await asyncio.sleep(1)
     tarefa = asyncio.create_task(status())
     try:

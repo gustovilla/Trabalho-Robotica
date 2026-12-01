@@ -1,5 +1,5 @@
 {
-  "_comentario": "Controle de Xbox (interface) e comandos ao Raspberry. Valores marcados 'a medir' devem ser ajustados quando o braço estiver impresso. Ângulos na convenção da interface (interface/web/cinematica.js): base 0-180 (90 = frente); ombro em relação à horizontal (90 = para cima); cotovelo em relação ao elo 1 (0 = alinhado). A conversão para o PWM de cada servo é do Arduino.",
+  "_comentario": "Controle de Xbox (interface) e comandos ao Raspberry. Valores marcados 'a medir' devem ser ajustados quando o braço estiver impresso. Os ângulos são os dos servos (0-180), os mesmos que o Arduino (arduino/rover_mega) aplica e informa.",
   "pi_ws": "ws://192.168.1.159:8765",
   "frequencia_hz": 20,
   "timeout_parada_s": 0.5,
@@ -16,10 +16,25 @@
   },
   "base_setas_deg_s": 40,
   "limites": {
-    "_comentario": "faixa permitida de cada junta (a medir; o Arduino também deve limitar)",
-    "base_deg": [0, 180],
-    "ombro_deg": [0, 180],
-    "cotovelo_deg": [-150, 150]
+    "_comentario": "ângulos dos próprios servos (0-180); faixa permitida de cada um (a medir; o Arduino também limita)",
+    "base_deg": [
+      0,
+      180
+    ],
+    "ombro_deg": [
+      0,
+      180
+    ],
+    "cotovelo_deg": [
+      0,
+      180
+    ]
+  },
+  "desenho": {
+    "_comentario": "só para o desenho do braço na interface: ângulo do desenho = ângulo do servo + ajuste (a calibrar com o braço montado; no desenho, ombro é medido da horizontal e cotovelo em relação ao ombro)",
+    "base_deg": 0,
+    "ombro_deg": 0,
+    "cotovelo_deg": -90
   },
   "garra_por_segundo": 80,
   "arena_simulada": {
@@ -28,16 +43,20 @@
     "w_max_rad_s": 1.8
   },
   "juntas_inicial": {
-    "_comentario": "usada só se o Arduino não responder à pergunta Q",
+    "_comentario": "usada só até o Arduino informar onde o braço está (igual ao INICIAL do firmware)",
     "base_deg": 90,
-    "ombro_deg": 60,
+    "ombro_deg": 90,
     "cotovelo_deg": 90
   },
   "recolher": {
-    "_comentario": "posição do botão A (a medir)",
+    "_comentario": "posição do botão A, em ângulos de servo (a medir)",
     "base_deg": 90,
-    "ombro_deg": 110,
-    "cotovelo_deg": -140
+    "ombro_deg": 90,
+    "cotovelo_deg": 90
   },
-  "ferramentas": ["pinca_1", "pinca_2", "vassoura"]
+  "ferramentas": [
+    "pinca_1",
+    "pinca_2",
+    "vassoura"
+  ]
 }

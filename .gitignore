@@ -48,3 +48,6 @@ Thumbs.db
 desktop.ini
 .DS_Store
 contexto/
+
+# ---------------------------------------------------------------- ferramentas baixadas (arduino-cli etc.)
+ferramentas/

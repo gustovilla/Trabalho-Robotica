@@ -1132,9 +1132,11 @@ function lerControle() {
 // telemetria simulada, que o servidor alimenta com o mesmo comando (POST /api/controle)
 function refletirNaInterface() {
   if (ctl.conectado) {
-    ui.braco.base = ctl.juntas.base_deg;
-    ui.braco.ombro = ctl.juntas.ombro_deg;
-    ui.braco.cotovelo = ctl.juntas.cotovelo_deg;
+    // os ângulos são de servo (0-180); o desenho tem outra referência, acertada por config.desenho
+    const d = ctl.cfg.desenho ?? { base_deg: 0, ombro_deg: 0, cotovelo_deg: 0 };
+    ui.braco.base = ctl.juntas.base_deg + d.base_deg;
+    ui.braco.ombro = ctl.juntas.ombro_deg + d.ombro_deg;
+    ui.braco.cotovelo = ctl.juntas.cotovelo_deg + d.cotovelo_deg;
     ui.braco.garra = Math.round(ctl.garra);
     ui.braco.ferramenta = ctl.cfg.ferramentas[ctl.ferramenta];
     $("rng-garra").value = ui.braco.garra;
@@ -1184,11 +1186,14 @@ function atualizarControlePi(c) {
   selo.textContent = c.conectado ? "Raspberry conectado" : "Raspberry desconectado";
   selo.classList.toggle("on", c.conectado);
   const s = c.status_pi;
+  const ja = s?.juntas_arduino; // o que o Arduino diz ter aplicado (fonte da verdade)
   $("c-pi").textContent = !c.conectado
     ? `tentando ${c.url} …`
     : `serial: ${s?.serial ? s.porta : "sem Arduino"} · último: ${s?.ultimo_tx ?? "—"}` +
+      (ja ? ` · Arduino: base ${ja[0]}° ombro ${ja[1]}° cotovelo ${ja[2]}°` : "") +
       (c.parado_por ? ` · parado (${c.parado_por})` : "");
-  const j = c.posicao?.juntas;
+  // começa de onde o Arduino diz que o braço está (resposta ao Q ou o que ele informou ao ligar)
+  const j = c.posicao?.juntas ?? ja;
   if (j && ctl.juntas && !ctl.mexeu) definirJuntas({ base_deg: j[0], ombro_deg: j[1], cotovelo_deg: j[2] });
 }
 
