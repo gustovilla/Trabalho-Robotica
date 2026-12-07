@@ -291,6 +291,7 @@ function desenharMapa() {
     ctx.globalAlpha = 1;
   }
   const pose = telem?.pose;
+  desenharAutonomia(ctx, P, pose);
   if (!pose) return;
   const [rx, ry] = P(pose.x_m, pose.y_m);
   const a = -rad(pose.yaw_deg); // y da tela cresce para baixo
@@ -302,6 +303,126 @@ function desenharMapa() {
   ctx.moveTo(12, 0); ctx.lineTo(-8, 7); ctx.lineTo(-8, -7); ctx.closePath();
   ctx.fill();
   ctx.restore();
+}
+
+// ----------------------------------------------------------------- autonomia (servidor --autonomia)
+// No mapa: tags e artefatos da arena simulada (os já descarregados esmaecidos, os derrubados com X),
+// o alvo atual (anel) e as tags que a câmera está vendo (linhas a partir da frente do robô).
+// Embaixo do mapa: estado · subestado, modo e o motivo da última transição; botão Y.
+const L_CAMERA = 0.08; // câmera a 8 cm do centro do robô (igual à simulação)
+let autoVisto = null; // {aviso_seq, braco_seq} já tratados
+
+function desenharAutonomia(ctx, P, pose) {
+  const au = telem?.autonomia;
+  if (!au || !au.estado) return;
+  const mu = au.mundo;
+  let posAlvo = null;
+  ctx.font = "10px " + cor("--mono");
+  ctx.textAlign = "center";
+  if (mu) {
+    const [dx, dy] = P(mu.descarga.x, mu.descarga.y);
+    ctx.fillStyle = cor("--zona");
+    ctx.fillRect(dx - 6, dy - 6, 12, 12);
+    ctx.fillStyle = "#111";
+    ctx.fillText("D", dx, dy + 3.5);
+    if (au.alvo === "descarga") posAlvo = [dx, dy];
+    for (const a of mu.artefatos) {
+      if (a.status === "carregado") continue; // está na garra (desenhado junto do robô)
+      const [ax, ay] = P(a.x, a.y);
+      ctx.globalAlpha = a.status === "no_chao" ? 1 : 0.3;
+      ctx.fillStyle = ARTEFATOS[a.classe]?.cor ?? "#fff";
+      ctx.beginPath(); ctx.arc(ax, ay, 6, 0, 2 * Math.PI); ctx.fill();
+      ctx.fillStyle = cor("--texto-2");
+      ctx.fillText(String(a.tag), ax, ay - 9);
+      if (a.status === "derrubado") {
+        ctx.strokeStyle = cor("--perigo");
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(ax - 7, ay - 7); ctx.lineTo(ax + 7, ay + 7);
+        ctx.moveTo(ax + 7, ay - 7); ctx.lineTo(ax - 7, ay + 7);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      if (a.tag === au.alvo) posAlvo = [ax, ay];
+    }
+  }
+  ctx.textAlign = "start";
+  if (!pose) return;
+  const yaw = rad(pose.yaw_deg);
+  const cx = pose.x_m + L_CAMERA * Math.cos(yaw), cy = pose.y_m + L_CAMERA * Math.sin(yaw);
+  // tags vistas agora: linha da câmera até a posição medida (dist, ângulo; + = à direita)
+  ctx.strokeStyle = cor("--alerta");
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  for (const t of au.tags ?? []) {
+    const a = yaw - rad(t.ang_deg);
+    const [tx, ty] = P(cx + t.dist_m * Math.cos(a), cy + t.dist_m * Math.sin(a));
+    ctx.beginPath(); ctx.moveTo(...P(cx, cy)); ctx.lineTo(tx, ty); ctx.stroke();
+    ctx.strokeRect(tx - 3, ty - 3, 6, 6);
+    if (!mu && t.id === (au.alvo === "descarga" ? au.id_descarga : au.alvo)) posAlvo = [tx, ty];
+  }
+  ctx.setLineDash([]);
+  if (posAlvo) {
+    ctx.strokeStyle = cor("--alerta");
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(...posAlvo, 11, 0, 2 * Math.PI); ctx.stroke();
+  }
+  if (au.carregando) {
+    const [gx, gy] = P(cx, cy);
+    ctx.fillStyle = cor("--alerta");
+    ctx.beginPath(); ctx.arc(gx, gy, 4, 0, 2 * Math.PI); ctx.fill();
+  }
+}
+
+function vibrar(forte = true) {
+  const gp = [...(navigator.getGamepads?.() ?? [])].find((p) => p && p.connected);
+  gp?.vibrationActuator?.playEffect?.("dual-rumble", {
+    duration: forte ? 500 : 200, strongMagnitude: forte ? 1 : 0.4, weakMagnitude: forte ? 0.7 : 0.3,
+  }).catch(() => {});
+}
+
+async function apertarY() {
+  const r = await fetch("/api/controle", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ evento: "y" }),
+  }).then((x) => x.json()).catch(() => ({ ok: false, erro: "sem resposta do servidor" }));
+  if (!r.ok) aviso(`Y: ${r.erro}`);
+}
+$("btn-y").addEventListener("click", apertarY);
+
+function atualizarAutonomia(au) {
+  $("auto").hidden = !au;
+  $("c-y-garra").textContent = au ? "encerrar coleta / descarga" : "próxima ferramenta";
+  $("c-y-carrinho").textContent = au ? "encerrar coleta / descarga" : "—";
+  if (!au || !au.estado) return;
+  // aviso novo da FSM: mostra e vibra o controle; Recolher: o braço do controle passa a valer de lá
+  if (autoVisto && au.aviso_seq > autoVisto.aviso_seq) {
+    aviso(au.aviso);
+    vibrar();
+  }
+  if (autoVisto && au.braco_seq > autoVisto.braco_seq && ctl.cfg) {
+    const r = au.recolher;
+    definirJuntas({ base_deg: r.base_deg, ombro_deg: r.ombro_deg, cotovelo_deg: r.cotovelo_deg });
+    ctl.mexeu = true;
+  }
+  autoVisto = { aviso_seq: au.aviso_seq, braco_seq: au.braco_seq };
+
+  const coleta = au.estado === "COLETA";
+  definir("auto-estado", `${au.estado}${au.sub ? " · " + au.sub : ""}`, "estado");
+  const alvo = au.alvo == null ? "—" : au.alvo === "descarga" ? `descarga (tag ${au.id_descarga})` : `tag ${au.alvo}`;
+  $("auto-modo").textContent = `${au.modo_contrato} · alvo ${alvo}${au.carregando ? " · carregando" : ""}`;
+  const y = $("btn-y");
+  y.textContent = coleta && au.sub === "DESCARGA" ? "Y · objeto solto" : "Y · objeto preso";
+  y.disabled = !coleta;
+  y.classList.toggle("chamando", coleta);
+  $("auto-linha").textContent = au.motivo;
+  const mu = au.mundo;
+  const vistas = (au.tags ?? []).map((t) => `${t.id}@${Math.round(t.dist_m * 100)}cm`).join(" ") || "nenhuma";
+  $("auto-extra").textContent = `tags à vista: ${vistas} · inventário ${au.inventario?.length ?? 0}` +
+    (mu ? ` · descarregados ${mu.artefatos.filter((a) => a.status === "descarregado").length}` +
+          ` · derrubados ${mu.derrubados.length} · simulação ${Math.floor(mu.restante_s / 60)}:${String(Math.floor(mu.restante_s % 60)).padStart(2, "0")}`
+        : ` · ${au.arena_fonte}`);
 }
 
 // ---------------------------------------------------------------------------------- telemetria
@@ -352,6 +473,7 @@ function receberTelemetria(d) {
   atualizarInfoVideos(d.videos);
   atualizarVisao(d.visao, d.juiz);
   atualizarControlePi(d.controle);
+  atualizarAutonomia(d.autonomia);
 }
 
 // ------------------------------------------------------------------------- reconhecimento (YOLO)
@@ -804,6 +926,10 @@ window.addEventListener("keydown", (ev) => {
     if (tile) tirarFoto(tile.dataset.id, tile);
     return;
   }
+  if (ev.key.toLowerCase() === "y" && !ev.repeat && telem?.autonomia) {
+    apertarY(); // como o Y do controle
+    return;
+  }
   if (ev.code === "Space") {
     ev.preventDefault();
     if (!ui.estop) enviar({ tipo: "estop", ativo: true }); // espaço só aciona; liberar é pelo botão
@@ -1064,6 +1190,9 @@ function lerControle() {
   // botões que valem nos dois modos
   if (tocou(gp, BOTAO.B) && !ui.estop) enviar({ tipo: "estop", ativo: true });
   if (tocou(gp, BOTAO.VIEW)) ctl.modo = ctl.modo === "carrinho" ? "garra" : "carrinho";
+  // com a autonomia ligada, Y (nos dois modos) encerra a coleta/descarga; não há troca de ferramenta
+  const comAutonomia = !!telem?.autonomia;
+  if (comAutonomia && tocou(gp, BOTAO.Y)) apertarY();
   if (tocou(gp, BOTAO.MENU)) {
     if (ui.estop) aviso("Libere a parada de emergência antes de trocar o modo");
     else enviar({ tipo: "modo", modo: ui.modo === "MANUAL" ? "AUTONOMO" : "MANUAL" });
@@ -1095,7 +1224,7 @@ function lerControle() {
     }
     aproximarJuntas(dt);
     ctl.garra = limitar2(ctl.garra + (rt - lt) * ctl.cfg.garra_por_segundo * dt, [0, 100]);
-    if (tocou(gp, BOTAO.Y)) {
+    if (!comAutonomia && tocou(gp, BOTAO.Y)) {
       ctl.ferramenta = (ctl.ferramenta + 1) % ctl.cfg.ferramentas.length;
       aviso(`Ferramenta: ${ctl.cfg.ferramentas[ctl.ferramenta]}`);
     }

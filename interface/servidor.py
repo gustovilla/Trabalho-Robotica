@@ -74,6 +74,9 @@ ap.add_argument("--pi-ws", metavar="URL", nargs="?", const="config",
 ap.add_argument("--serial", metavar="PORTA",
                 help="TESTE: Arduino direto pela USB deste PC (ex.: /dev/ttyUSB0); troca o pad por sliders por roda")
 ap.add_argument("--baud", type=int, default=115200, help="velocidade da serial do --serial")
+ap.add_argument("--autonomia", choices=("sim", "real"),
+                help="liga a máquina de estados (autonomia/fsm.py): 'sim' = arena simulada no mapa; 'real' = "
+                     "AprilTags no vídeo --yolo-video, YOLO e comandos ao Pi (--pi-ws). Desligada por padrão")
 args = ap.parse_args()
 
 
@@ -404,8 +407,9 @@ class EnvioJuiz:
         self.mapa = {k: v for k, v in mapa.items() if not k.startswith("_")}
         self.host = host
         # id próprio e sem status: quem diz online/offline é o robô, não este envio da GS
+        # com --autonomia este cliente também publica state/mode e ouve o arena/state (manifest e tempo)
         self.cliente = ClienteCompeticao(host, equipe, ler_senha(), client_id=f"{equipe}-gs-visao",
-                                         anunciar_status=False)
+                                         anunciar_status=False, ouvir_arena=args.autonomia is not None)
         self.trava = threading.Lock()
         self.seguidas = {}  # classe -> (inferências seguidas, maior confiança)
         self.enviadas = []  # [{"classe", "artifact", "conf", "hora", "modo"}]
@@ -437,6 +441,21 @@ class EnvioJuiz:
     def enviar_manual(self, classe, conf):
         with self.trava:
             return self._enviar(classe, conf, "manual")
+
+    def enviar_autonomia(self, classe, conf, tag):
+        """Detecção decidida pela FSM (ARTEFATO_ENCONTRADO): uma por artefato, com a tag."""
+        with self.trava:
+            artefato = self.mapa.get(classe)
+            if not artefato or not self.cliente.conectado.is_set():
+                print(f"juiz: detecção da autonomia NÃO enviada ({classe}, tag {tag}): "
+                      f"{'sem nome no contrato' if not artefato else 'desconectado'}", flush=True)
+                return False
+            if not self.cliente.publicar_deteccao(artefato, conf, tag=tag):
+                return False
+            self.enviadas.append({"classe": classe, "artifact": artefato, "conf": round(conf, 2),
+                                  "hora": time.strftime("%H:%M:%S"), "modo": f"autonomia, tag {tag}"})
+            print(f"juiz: detection {artefato} conf {conf:.2f} tag {tag} (autonomia)", flush=True)
+            return True
 
     def liberar(self):
         with self.trava:
@@ -602,6 +621,7 @@ class LigacaoPi(threading.Thread):
 
 
 ligacao_pi = None
+autonomia = None  # criada só com --autonomia (ver mais abaixo)
 if args.pi_ws:
     ligacao_pi = LigacaoPi(CONTROLE_CFG["pi_ws"] if args.pi_ws == "config" else args.pi_ws)  # inicia no __main__
 
@@ -677,9 +697,19 @@ class Simulador(threading.Thread):
                 else:
                     self.estado, v, w = "IDLE", 0.0, 0.0
 
-                self.yaw = (self.yaw + w * dt + math.pi) % (2 * math.pi) - math.pi
-                self.x = min(1.9, max(0.1, self.x + v * math.cos(self.yaw) * dt))
-                self.y = min(1.9, max(0.1, self.y + v * math.sin(self.yaw) * dt))
+                pose = None
+                if autonomia is not None:
+                    # com --autonomia o estado é o da FSM (não os SEARCH/ALIGN/APPROACH inventados acima);
+                    # na simulação a pose é a do mundo simulado, no robô real a pose segue o comando
+                    est, (v, w), pose = autonomia.para_simulador()
+                    if not self.estop:
+                        self.estado = est
+                if pose is not None:
+                    self.x, self.y, self.yaw = pose
+                else:
+                    self.yaw = (self.yaw + w * dt + math.pi) % (2 * math.pi) - math.pi
+                    self.x = min(1.9, max(0.1, self.x + v * math.cos(self.yaw) * dt))
+                    self.y = min(1.9, max(0.1, self.y + v * math.sin(self.yaw) * dt))
                 b = 0.142  # bitola efetiva (m), só para a simulação
                 v_esq, v_dir = v - w * b / 2, v + w * b / 2
                 corrente = 0.9 + 4.5 * (abs(v_esq) + abs(v_dir)) + random.gauss(0, 0.08) + (0.6 if self.modo == "MANUAL" else 0)
@@ -713,6 +743,181 @@ class Simulador(threading.Thread):
 
 simulador = Simulador()
 simulador.start()
+
+
+# ------------------------------------------------------------------------- autonomia (--autonomia)
+class Autonomia(threading.Thread):
+    """Roda a máquina de estados (autonomia/fsm.py) a 20 Hz.
+
+    Percepção: no modo 'sim', a arena simulada (autonomia/simulacao.py); no 'real', as AprilTags
+    (visao/apriltags.py) nos quadros do vídeo --yolo-video e as detecções do YOLO desse vídeo.
+    Arena: a simulada, ou o arena/state da competição (com --competicao); no real sem ele, considera
+    a rodada em andamento. Eventos: Menu/botões de modo, B/emergência e o Y (POST /api/controle).
+    Saída: velocidade e braço ao Pi (só no modo real), state/mode/detection ao juiz, telemetria.
+    """
+
+    def __init__(self, modo):
+        super().__init__(daemon=True)
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from autonomia import fsm
+
+        self.f = fsm
+        self.modo = modo
+        self.cfg = fsm.carregar_config()
+        self.maquina = fsm.MaquinaEstados(self.cfg)
+        self.trava = threading.Lock()
+        self.pedido, self.y = None, False
+        self.saida = None
+        self.percepcao = fsm.Percepcao()
+        self.aviso, self.aviso_seq, self.braco_seq = None, 0, 0
+        self.juntas_auto = None  # juntas mandadas ao Pi pela FSM (Recolher) enquanto ela comanda
+        self.arena_fonte = "simulação"
+        self.mundo = self.tags = self.fonte = None
+        if modo == "sim":
+            from autonomia.simulacao import MundoSimulado
+
+            self.mundo = MundoSimulado(self.cfg, semente=int(time.time()))
+        else:
+            from visao.apriltags import DetectorTags
+
+            ct = self.cfg["tags"]
+            self.tags = DetectorTags(tamanho_m=ct["tamanho_m"], familia=ct["familia"], calibracao=args.calibracao,
+                                     margem_min=ct["margem_decisao_min"])
+            if args.yolo_video not in fontes:
+                raise SystemExit(f"--autonomia real: vídeo {args.yolo_video} não existe")
+            self.fonte = fontes[args.yolo_video]
+            self.visto = -1
+            self.tags_ultimas = []
+
+    # chamados pelo HTTP
+    def pedir_modo(self, m):
+        with self.trava:
+            self.pedido = m
+
+    def apertar_y(self):
+        with self.trava:
+            self.y = True
+
+    def aceita_joystick(self):
+        """O joystick só move o robô quando a FSM não está comandando (COLETA, pausa, IDLE manual)."""
+        s = self.saida
+        return s is None or s.vel is None
+
+    def para_simulador(self):
+        s = self.saida
+        if s is None:
+            return "IDLE", (0.0, 0.0), None
+        if self.mundo is not None:
+            return s.estado, (self.mundo.v, self.mundo.w), (self.mundo.x, self.mundo.y, self.mundo.yaw)
+        return s.estado, (s.vel or (0.0, 0.0)), None
+
+    # percepção e arena
+    def _perceber(self, t):
+        if self.mundo is not None:
+            return self.mundo.perceber()
+        with self.fonte.novo:
+            frame, n = self.fonte.frame, self.fonte.quadro_n
+        if frame is not None and n != self.visto and self.fonte.status.startswith("ao vivo"):
+            self.visto = n
+            self.tags_ultimas = self.tags.detectar(frame)
+        artefatos = []
+        if detector is not None:
+            with detector.trava:
+                r = dict(detector.resultado)
+            if r["t"] and time.time() - r["t"] < 0.5:
+                artefatos = [self.f.ArtefatoVisto(d["classe"], d["conf"], math.radians(d["ang_deg"] or 0.0), d["larg"])
+                             for d in r["dets"]]
+        return self.f.Percepcao(t=t, tags=list(self.tags_ultimas), artefatos=artefatos)
+
+    def _arena(self):
+        if self.mundo is not None:
+            return self.mundo.arena()
+        cli = envio_juiz.cliente if envio_juiz is not None else None
+        if cli is not None and cli.arena_state is not None:
+            self.arena_fonte = f"arena/state há {time.time() - cli.arena_t:.0f} s"
+            return self.f.Arena.de_mensagem(cli.arena_state)
+        self.arena_fonte = "sem arena/state: rodada considerada em andamento"
+        return self.f.Arena(rodando=True)
+
+    # efeitos da saída
+    def _agir(self, s):
+        with simulador.trava:
+            simulador.modo = s.modo_interface
+        if s.aviso:
+            self.aviso, self.aviso_seq = s.aviso, self.aviso_seq + 1
+            print(f"autonomia: AVISO {s.aviso}", flush=True)
+        if s.braco == "recolher":
+            r = CONTROLE_CFG["recolher"]
+            self.juntas_auto = [r["base_deg"], r["ombro_deg"], r["cotovelo_deg"]]
+            self.braco_seq += 1
+        if s.vel is None:
+            self.juntas_auto = None  # o operador volta a mandar no braço
+        elif ligacao_pi is not None and self.modo == "real":
+            c = self.cfg["comando"]
+            lin = max(-1.0, min(1.0, s.vel[0] / c["v_max_m_s"]))
+            ang = max(-1.0, min(1.0, s.vel[1] / c["w_max_rad_s"]))
+            ligacao_pi.receber({"vel": [round(lin, 3), round(ang, 3)], "juntas": self.juntas_auto,
+                                "garra": None, "ferramenta": None, "stop": False})
+        if envio_juiz is not None:
+            envio_juiz.cliente.publicar_estado(s.estado)
+            envio_juiz.cliente.publicar_modo(s.modo)
+            if s.deteccao:
+                envio_juiz.enviar_autonomia(s.deteccao["classe"], s.deteccao["conf"], s.deteccao["tag"])
+        elif s.deteccao:
+            print(f"autonomia: detecção {s.deteccao} (sem --competicao, não vai ao juiz)", flush=True)
+
+    def run(self):
+        dt_alvo = 1 / self.cfg["frequencia_hz"]
+        t0 = t_ant = time.monotonic()
+        estado_ant = None
+        while True:
+            agora = time.monotonic()
+            dt, t_ant = min(0.2, agora - t_ant), agora
+            with self.trava:
+                pedido, y = self.pedido, self.y
+                self.pedido, self.y = None, False
+            with simulador.trava:
+                stop = simulador.estop
+                manual = (simulador.v_cmd, simulador.w_cmd) if agora - simulador.t_cmd < 0.5 else (0.0, 0.0)
+            try:
+                p = self._perceber(agora - t0)
+                s = self.maquina.passo(p, self._arena(), self.f.Eventos(modo_pedido=pedido, stop=stop, y=y), dt)
+                if self.mundo is not None:
+                    self.mundo.aplicar(s)
+                    self.mundo.passo(s.vel if s.vel is not None else manual, dt)
+                self.percepcao, self.saida = p, s
+                self._agir(s)
+                if (s.estado, s.sub) != estado_ant:
+                    estado_ant = (s.estado, s.sub)
+                    print(f"autonomia: {s.estado}/{s.sub} [{s.modo}] {s.motivo}", flush=True)
+            except Exception as e:  # um erro num ciclo não pode matar a thread (o Pi para sozinho)
+                print(f"autonomia: erro no ciclo ({e!r})", flush=True)
+            time.sleep(max(0.0, dt_alvo - (time.monotonic() - agora)))
+
+    def info(self):
+        s, p, m = self.saida, self.percepcao, self.maquina
+        if s is None:
+            return {"modo": self.modo}
+        return {
+            "modo": self.modo, "estado": s.estado, "sub": s.sub, "modo_contrato": s.modo, "pedido": m.pedido,
+            "alvo": s.alvo, "carregando": s.carregando, "motivo": s.motivo,
+            "aviso": self.aviso, "aviso_seq": self.aviso_seq, "braco_seq": self.braco_seq,
+            "recolher": CONTROLE_CFG["recolher"], "arena_fonte": self.arena_fonte,
+            "id_descarga": self.cfg["tags"]["id_descarga"],
+            "tags": [{"id": t.id, "dist_m": round(t.dist_m, 3), "ang_deg": round(math.degrees(t.angulo_rad), 1)}
+                     for t in p.tags],
+            "inventario": [{"id": k, "dist_m": round(v["dist_m"], 2), "idade_s": round(m.t - v["t"], 1)}
+                           for k, v in sorted(s.inventario.items())],
+            "concluidos": sorted(m.concluidos), "falhas": m.falhas,
+            "historico": [{"t": h[0], "estado": h[1], "sub": h[2], "motivo": h[3]} for h in m.historico[-6:]],
+            "mundo": self.mundo.estado() if self.mundo is not None else None,
+        }
+
+
+if args.autonomia:
+    autonomia = Autonomia(args.autonomia)  # inicia no __main__, depois do envio ao juiz
 
 # ------------------------------------------------------------- TESTE: Arduino direto pela USB
 ponte = None
@@ -761,7 +966,10 @@ if args.mqtt:
 def tratar_comando(c):
     if c.get("tipo") not in ("estop", "modo", "conducao", "braco"):
         return {"ok": False, "erro": "tipo desconhecido"}
-    simulador.comando(c)
+    if autonomia is not None and c["tipo"] == "modo":
+        autonomia.pedir_modo(c.get("modo"))  # quem decide o modo mostrado é a FSM (ex.: COLETA = MANUAL)
+    else:
+        simulador.comando(c)
     if ponte is not None and ((c["tipo"] == "estop" and c.get("ativo", True))
                               or (c["tipo"] == "modo" and c.get("modo") != "MANUAL")):
         ponte.parar()
@@ -923,6 +1131,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/visao":
             return self.enviar_json(ajustar_visao(c))
         if self.path == "/api/controle":
+            if c.get("evento") == "y":  # Y: encerra a coleta / a descarga (autonomia)
+                if autonomia is None:
+                    return self.enviar_json({"ok": False, "erro": "servidor iniciado sem --autonomia"})
+                autonomia.apertar_y()
+                return self.enviar_json({"ok": True})
+            if autonomia is not None and not autonomia.aceita_joystick():
+                # exclusividade: em AUTONOMO só a FSM manda nas rodas (o B vai por /api/comando)
+                return self.enviar_json({"ok": True, "ignorado": "autônomo: o joystick não move o robô"})
             # o mapa da arena (telemetria simulada) anda com o mesmo comando, com ou sem o Pi
             sim = CONTROLE_CFG["arena_simulada"]
             lin, ang = (c.get("vel") or [0, 0]) if not c.get("stop") else (0, 0)
@@ -973,6 +1189,8 @@ class Handler(BaseHTTPRequestHandler):
                 d["juiz"] = envio_juiz.info() if envio_juiz is not None else None
                 d["serial"] = ponte is not None
                 d["controle"] = ligacao_pi.info() if ligacao_pi is not None else None
+                if autonomia is not None:
+                    d["autonomia"] = autonomia.info()
                 self.wfile.write(f"data: {json.dumps(d, ensure_ascii=False)}\n\n".encode())
                 self.wfile.flush()
                 time.sleep(0.1)
@@ -991,6 +1209,10 @@ if __name__ == "__main__":
     if ligacao_pi is not None:
         ligacao_pi.start()
         print(f"controle de Xbox -> Pi em {ligacao_pi.url}")
+    if autonomia is not None:
+        autonomia.start()
+        print(f"autonomia: {args.autonomia} · Menu (ou o botão Autônomo) inicia · Y encerra coleta/descarga"
+              + ("" if args.autonomia == "sim" or ligacao_pi else "  |  ATENÇÃO: sem --pi-ws o robô não recebe nada"))
     if args.publicar_video:
         if not args.competicao or args.publicar_video not in fontes:
             raise SystemExit("--publicar-video precisa de --competicao e de um id de vídeo existente")

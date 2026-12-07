@@ -49,11 +49,16 @@ class ClienteCompeticao:
     anunciar_status: só quem representa o robô publica status/Last Will; um cliente auxiliar (ex.: o que
     manda as detecções da GS) deve usar False para não marcar o robô como offline ao sair."""
 
-    def __init__(self, host, equipe, senha=None, porta=1883, ao_comando=None, client_id=None, anunciar_status=True):
+    def __init__(self, host, equipe, senha=None, porta=1883, ao_comando=None, client_id=None, anunciar_status=True,
+                 ouvir_arena=False):
         self.equipe = equipe
         self.base = f"rover/{equipe}"
         self.ao_comando = ao_comando
         self.anunciar_status = anunciar_status
+        # ouvir_arena: assina arena/state e guarda a última mensagem (manifest e tempo da rodada, usados
+        # pela autonomia); arena_t = time.time() de quando chegou
+        self.ouvir_arena = ouvir_arena
+        self.arena_state, self.arena_t = None, 0.0
         self.conectado = threading.Event()
         self.estado = self.modo = None
         self.detectados = set()  # o contrato proíbe repetir detecção para "tentar" classes
@@ -79,6 +84,8 @@ class ClienteCompeticao:
             c.publish(f"{self.base}/status", "online", qos=1, retain=True)
         if self.ao_comando:
             c.subscribe(f"{self.base}/cmd/#", qos=1)
+        if self.ouvir_arena:
+            c.subscribe("arena/state", qos=1)
         # ao reconectar, o servidor volta a saber o estado e o modo atuais
         if self.estado:
             self._pub("state", {"state": self.estado}, qos=1, retain=True)
@@ -87,6 +94,12 @@ class ClienteCompeticao:
         self.conectado.set()
 
     def _ao_receber(self, c, u, msg):
+        if msg.topic == "arena/state":
+            try:
+                self.arena_state, self.arena_t = json.loads(msg.payload), time.time()
+            except ValueError:
+                print("arena/state com JSON inválido; ignorado", flush=True)
+            return
         if self.ao_comando:
             try:
                 dados = json.loads(msg.payload)

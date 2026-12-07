@@ -116,6 +116,15 @@
     <figure class="arena">
       <figcaption>Arena 2 × 2 m · pose estimada <span id="t-pose" class="mono"></span></figcaption>
       <canvas id="mapa"></canvas>
+      <div id="auto" class="auto" hidden>
+        <div class="auto-topo">
+          <span id="auto-estado" class="estado">—</span>
+          <span id="auto-modo" class="mono pequeno">—</span>
+          <button id="btn-y" title="Encerra a coleta (objeto preso) ou a descarga (objeto solto); o mesmo que o Y do controle ou a tecla Y">Y · encerrar coleta</button>
+        </div>
+        <p id="auto-linha" class="mono pequeno">—</p>
+        <p id="auto-extra" class="mono pequeno">—</p>
+      </div>
     </figure>
   </section>
 
@@ -256,7 +265,7 @@
           <tr><td>Setas ← →</td><td>—</td><td>base (gira enquanto apertado)</td></tr>
           <tr><td>Anal. esq. ↑↓</td><td>—</td><td>ombro (até ±45° de onde parou, suave)</td></tr>
           <tr><td>Anal. dir. ↑↓</td><td>—</td><td>cotovelo (até ±45° de onde parou, suave)</td></tr>
-          <tr><td>Y</td><td>—</td><td>próxima ferramenta</td></tr>
+          <tr><td>Y</td><td id="c-y-carrinho">—</td><td id="c-y-garra">próxima ferramenta</td></tr>
           <tr><td>A</td><td>—</td><td>Recolher</td></tr>
           <tr><td>B</td><td colspan="2"><b>PARAR</b> (emergência)</td></tr>
           <tr><td>Menu ≡</td><td colspan="2">Manual ↔ Autônomo</td></tr>

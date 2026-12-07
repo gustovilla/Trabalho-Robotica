@@ -180,6 +180,13 @@ figcaption { color: var(--texto-2); font-size: 12px; margin-bottom: 4px; }
 .l-dir { background: var(--dir); }
 .arena { margin-top: 12px; }
 .arena canvas { width: 100%; aspect-ratio: 1; display: block; max-width: 360px; margin: 0 auto; }
+/* autonomia (servidor com --autonomia): linha do estado, subestado e motivo */
+.auto { margin-top: 8px; background: var(--painel-2); border-radius: 8px; padding: 8px 10px; }
+.auto[hidden] { display: none; }
+.auto-topo { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.auto-topo button { margin-left: auto; }
+.auto-topo button.chamando { background: var(--alerta); border-color: var(--alerta); color: #111; }
+.auto p { margin: 6px 0 0; overflow-wrap: anywhere; }
 
 /* ------------------------------------------------------------------ braço */
 .abas { display: flex; gap: 4px; }

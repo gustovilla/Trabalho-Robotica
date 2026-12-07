@@ -1,0 +1,82 @@
+{
+  "_comentario": "Números da autonomia (autonomia/fsm.py). Tudo aqui é PROVISÓRIO até os testes no robô real. Chaves que começam com _ são comentários e são ignoradas. Distâncias em metros, ângulos em graus, velocidades em m/s e rad/s.",
+  "frequencia_hz": 20,
+  "tags": {
+    "_comentario": "AprilTags da arena. id_descarga: A CONFIRMAR COM O PROFESSOR. tamanho_m = lado do quadrado preto da tag (o código da aula usava 0,04).",
+    "familia": "tag25h9",
+    "tamanho_m": 0.04,
+    "id_descarga": 0,
+    "margem_decisao_min": 20
+  },
+  "distancias": {
+    "_comentario": "dist_parada: onde o robô para diante do artefato (pose da tag, medida a partir da câmera). dist_padrao: distância suposta para uma tag nunca vista, na nota do alvo.",
+    "dist_parada_m": 0.18,
+    "tolerancia_parada_m": 0.03,
+    "dist_busca_artefato_m": 0.50,
+    "dist_descarga_m": 0.25,
+    "dist_padrao_m": 1.0
+  },
+  "busca": {
+    "_comentario": "Gira uma volta (volta_deg) anotando as tags; só depois escolhe o alvo. andar_se_nada_visto = plano B (anda trecho_m e gira de novo).",
+    "giro_rad_s": 0.8,
+    "volta_deg": 360,
+    "andar_se_nada_visto": true,
+    "trecho_m": 0.4,
+    "v_trecho_m_s": 0.12,
+    "max_falhas": 2,
+    "memoria_lado_s": 5.0
+  },
+  "navegacao": {
+    "_comentario": "Ir até a tag: P no ângulo, velocidade que cai com a distância. desvio: tags de outros artefatos à frente empurram o robô para o lado (folga lateral desejada).",
+    "v_max_m_s": 0.18,
+    "v_min_m_s": 0.04,
+    "k_v": 0.6,
+    "k_ang": 1.5,
+    "w_max_rad_s": 1.0,
+    "ang_parar_avanco_deg": 25,
+    "tempo_perdida_s": 3.0,
+    "carencia_s": 0.25,
+    "giro_reencontrar_rad_s": 0.4,
+    "desvio": {
+      "raio_m": 0.45,
+      "folga_m": 0.16,
+      "k": 1.6
+    }
+  },
+  "aproximacao": {
+    "_comentario": "BUSCA_ARTEFATO: alinha (ângulo < ang_alinhado), avança devagar até dist_parada ± tolerância e confirma parado tempo_confirmar_s.",
+    "v_max_m_s": 0.06,
+    "v_min_m_s": 0.015,
+    "k_d": 0.5,
+    "k_ang": 1.2,
+    "w_max_rad_s": 0.4,
+    "ang_alinhado_deg": 5,
+    "ang_desalinhado_deg": 10,
+    "v_recuo_m_s": 0.04,
+    "tempo_confirmar_s": 0.5,
+    "tempo_perdida_s": 1.0
+  },
+  "yolo": {
+    "_comentario": "ARTEFATO_ENCONTRADO: a mesma classe em n_quadros inferências seguidas com conf >= conf_min, a menos de ang_max_deg do centro; sem isso em tempo_max_s, passa à COLETA sem publicar.",
+    "n_quadros": 5,
+    "conf_min": 0.6,
+    "ang_max_deg": 20,
+    "tempo_max_s": 4.0
+  },
+  "pontos": {
+    "_comentario": "PROVISÓRIO até sair o config/pontuacao.json (hoje = tabela PONTOS do servidor.py).",
+    "anel_com_base": 3,
+    "corpo_estreitado": 4,
+    "anel_haste_base": 5,
+    "pino_haste_base": 6,
+    "placa_oval_furada": 8,
+    "icosaedro_d20": 4
+  },
+  "pontos_padrao": 4,
+  "custo_m": 2.0,
+  "comando": {
+    "_comentario": "linear/angular 1.0 do comando ao Pi correspondem a estas velocidades (as mesmas do mapa simulado, config/controle.json). A medir no robô real.",
+    "v_max_m_s": 0.3,
+    "w_max_rad_s": 1.8
+  }
+}

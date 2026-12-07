@@ -9,7 +9,7 @@
 opencv-python>=5.0
 numpy>=2.2
 ultralytics>=8.4          # instala o torch/torchvision (CPU); para GPU, instalar o torch com CUDA antes
-pupil-apriltags>=1.0.4
+pupil-apriltags>=1.0.4    # AprilTags da autonomia (visao/apriltags.py)
 ncnn>=1.0.20261020        # inferência dos modelos exportados para NCNN (usado no Pi)
 pillow>=12.3
 av>=14.2                  # recebe o vídeo do robô com baixo atraso (o OpenCV acumulava ~0,4 s)
@@ -23,3 +23,6 @@ websockets>=13            # comandos do controle de Xbox: interface -> Raspberry
 
 # só para testes locais na base: broker MQTT em Python (na operação real usar o Mosquitto)
 amqtt>=0.12
+
+# testes da autonomia: .venv-base\Scripts\python.exe -m pytest tests -q
+pytest>=8
