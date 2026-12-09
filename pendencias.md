@@ -1,6 +1,6 @@
 # Pendências do RoboCatch
 
-Situação em **01/12/2026**. Este arquivo se baseia em três fontes:
+Situação em **01/12/2026**, revisada em **08/12/2026**: o professor confirmou que **haverá uma AprilTag para cada objeto**, e a máquina de estados já está no código (`autonomia/`). Este arquivo se baseia em três fontes:
 
 - o enunciado e as regras do jogo (`PreProjeto_RegrasDoJogo_Projeto Robótica.pdf`);
 - o relatório pós-pré-projeto (out/2026);
@@ -36,8 +36,8 @@ flowchart LR
         XBOX["Controle Xbox"]:::feito
         UI["Interface web<br/>vídeo, telemetria, braço, arena"]:::feito
         YOLO["YOLO s no PC<br/>(falsos positivos)"]:::parcial
-        DIST["Distância e posição<br/>do objeto no chão"]:::falta
-        ZONA["Detecção da<br/>área verde"]:::falta
+        TAGS["AprilTags<br/>distância e ângulo"]:::parcial
+        FSM["Máquina de estados<br/>e autonomia (no PC)"]:::parcial
     end
 
     subgraph PROF["Servidor do professor"]
@@ -48,7 +48,6 @@ flowchart LR
     subgraph PI["Raspberry Pi 3"]
         CAM["camera_pi.py<br/>Pi Camera v2"]:::feito
         CMD["comandos_pi.py<br/>WebSocket para serial"]:::feito
-        FSM["Máquina de estados<br/>e autonomia"]:::falta
         BOOT["Serviços no boot"]:::parcial
     end
 
@@ -66,15 +65,15 @@ flowchart LR
 
     XBOX --> UI
     CAM -- "vídeo UDP ~90 ms" --> UI
-    UI --> YOLO --> DIST
+    UI --> TAGS --> FSM
+    YOLO -- "confirma a classe" --> FSM
     UI -- "WebSocket 20 Hz" --> CMD
     CMD -- "serial" --> FW
     FW --> MOT
     FW --> BRACO
     UI --> MQTT
     UI --> WHIP
-    DIST -. "ainda não volta ao Pi" .-> FSM
-    FSM -.-> CMD
+    FSM -- "velocidade e braço" --> CMD
     SENS -.-> FW
     ENERG -.-> MEGA
 
@@ -110,6 +109,15 @@ Legenda das cores: **verde** = funcionando, **amarelo** = existe mas incompleto 
   - parada por B, por desconexão e por tempo (dead-man de 0,5 s).
 - [x] `comandos_pi.py` recebe os comandos no Pi e tem o watchdog que manda `S`.
 - [x] Firmware `rover_mega.ino`, já compilado. Tem motores, encoders e servos na PCA9685, com os comandos J, G, F, Q e V.
+- [x] Máquina de estados no PC (`autonomia/fsm.py`, `servidor.py --autonomia sim|real`), guiada por AprilTags:
+  - os 6 estados do contrato;
+  - busca girando 360° e escolha do alvo por pontos e distância;
+  - ida até a tag e aproximação fina parando a 18 cm;
+  - confirmação da classe pelo YOLO e envio ao juiz;
+  - ida até a tag da descarga;
+  - arena simulada e 32 testes.
+  Falta testar no robô real.
+- [x] Detector de AprilTags (`visao/apriltags.py`, tag25h9, com a calibração da câmera).
 
 ---
 
@@ -159,10 +167,11 @@ O relatório final e a apresentação precisam ser atualizados. Hoje o relatóri
 
 | # | Nível | Tarefa | Pronto quando | Depende de |
 |---|---|---|---|---|
-| V1 | 🔴 P0 | Retreinar o YOLO com fotos da **Pi Camera v2 na arena**, incluindo imagens de fundo sem objetos | Quase nenhum falso positivo no chão e nas paredes laranja. Definir um limiar de confiança por classe. | M3 |
-| V2 | 🔴 P0 | Estimar a **posição do objeto no chão** (distância e ângulo em relação ao robô). Usar a base da caixa, a calibração intrínseca e a altura e inclinação da câmera, que é a calibração extrínseca. | Erro menor que 3 cm a 50 cm de distância | V1, M3 |
-| V3 | 🟠 P1 | Detectar a **área de resgate verde** (fita) por cor (HSV) | Direção e distância da zona a partir de qualquer ponto da arena | M3 |
-| V4 | 🟠 P1 | Perguntar ao professor se há AprilTags e se a câmera da arena pode ser usada para localizar o robô | Resposta registrada na seção 6 | — |
+| V1 | 🔴 P0 | Retreinar o YOLO com fotos da **Pi Camera v2 na arena**, incluindo imagens de fundo sem objetos. Em andamento: 323 fotos rotuladas no Roboflow (projeto "Artefatos PiCamera", versão 1); falta treinar e gerar o `weights.pt`. | Quase nenhum falso positivo no chão e nas paredes laranja. Definir um limiar de confiança por classe. | M3 |
+| ~~V2~~ | — | ~~Estimar a posição do objeto no chão pela caixa do YOLO~~. **Não é mais necessário:** cada objeto tem uma AprilTag, e a distância e o ângulo saem da pose da tag. | — | — |
+| V2b | 🔴 P0 | Validar a pose das AprilTags na arena com a câmera real: tamanho real da tag (hoje `tamanho_m` = 0,04), distância máxima de detecção e erro da distância | Erro menor que 3 cm a 50 cm; tags detectadas a pelo menos 1,5 m | M3 |
+| V3 | 🟢 P2 | Detectar a **área de resgate verde** (fita) por cor (HSV). Só é necessário se a área de descarga não tiver AprilTag própria. | Direção e distância da zona a partir de qualquer ponto da arena | M3 |
+| V4 | 🟠 P1 | ~~Perguntar se há AprilTags~~ (**confirmado: uma por objeto**). Falta perguntar se a câmera da arena pode ser usada para localizar o robô e qual é o ID da tag da descarga | Resposta registrada na seção 6 | — |
 | V5 | 🟢 P2 | Identificar a ferramenta certa para cada classe (pinça 1, pinça 2 ou vassoura) e mostrar a sugestão na interface | A interface sugere a ferramenta quando o objeto é detectado | V1 |
 
 ### 3.4 Comunicação (Pedro)
@@ -171,8 +180,9 @@ O relatório final e a apresentação precisam ser atualizados. Hoje o relatóri
 |---|---|---|---|---|
 | C1 | 🔴 P0 | Teste de ponta a ponta Xbox → PC → Pi → Mega, com as rodas no ar | Motores e servos obedecem; ao soltar o controle ou desligar o Wi-Fi, o robô para em menos de 0,5 s | E1, E2 |
 | C2 | 🔴 P0 | Fazer `camera_pi.py` e `comandos_pi.py` subirem no boot (systemd ou `robo.sh`). Remover os serviços duplicados (rover, rover-video, rover-agente). Corrigir o IP antigo 192.168.3.2 no `robo.sh`. | Liga o Pi e em 30 s já há vídeo e comandos, sem SSH | — |
-| C3 | 🔴 P0 | **Devolver ao Pi o resultado da visão** (classe, confiança, distância, ângulo) pelo mesmo WebSocket. Foi o que a equipe decidiu: a visão roda no PC e o resultado volta "mastigado" ao Pi. | O Pi recebe as detecções a 10 Hz ou mais e com o horário de cada uma | V2 |
-| C4 | 🟠 P1 | Trocar a telemetria simulada pela real: `state` e `mode` vindos da máquina de estados do Pi, `battery` do INA226, encoders e juntas do Mega | O painel do professor mostra dados reais | A1, E5 |
+| ~~C3~~ | — | ~~Devolver ao Pi o resultado da visão~~. **Não é mais necessário:** a máquina de estados roda no PC e manda ao Pi só a velocidade e o braço, pelo WebSocket que já existe. | — | — |
+| C4 | 🟠 P1 | Trocar a telemetria simulada pela real. `state` e `mode` já vêm da máquina de estados com `--autonomia`. Faltam `battery` do INA226, encoders e juntas do Mega. | O painel do professor mostra dados reais | E5 |
+| C9 | 🟠 P1 | Confirmar o formato da mensagem `arena/state` do servidor da competição (manifest das tags e tempo restante). Hoje `Arena.de_mensagem` aceita vários formatos prováveis. | A FSM lê o manifest real sem adivinhar | — |
 | C5 | 🟢 P2 | Pôr checksum na serial, como o relatório sugere, ou justificar no relatório por que não é necessário | Decisão registrada | C1 |
 | C6 | 🟢 P2 | Medir a latência do comando de ida e volta Pi → PC → Pi. Liberar o firewall do Windows só para o IP do Pi. | Número no relatório | — |
 | C7 | 🟢 P2 | Escrever o README do repositório: como subir a interface, o Pi e o firmware | Outra pessoa da equipe consegue subir tudo sozinha | C2 |
@@ -180,36 +190,37 @@ O relatório final e a apresentação precisam ser atualizados. Hoje o relatóri
 
 ### 3.5 Controle e autonomia (todos)
 
-Esta é a parte que as regras exigem e que ainda não começou. Ela concentra o maior risco do projeto.
+O código da autonomia já existe (`autonomia/`, rodando no PC) e é guiado pelas AprilTags dos objetos, que o professor confirmou. O que falta agora é ajustar e testar no robô real.
 
 | # | Nível | Tarefa | Pronto quando | Depende de |
 |---|---|---|---|---|
-| A1 | 🔴 P0 | Programar a **máquina de estados no Pi** com os estados do contrato do professor. O modo Manual ou Autônomo vem do Menu do controle. O Pi garante que o operador e a autonomia nunca comandam os motores ao mesmo tempo. | Os estados aparecem no MQTT e as transições são registradas | C3 |
-| A2 | 🔴 P0 | **Controle PI de velocidade das rodas** no Mega, a partir dos encoders (720 contagens por volta). Hoje o `M` é PWM em malha aberta. | O robô anda 1 m reto com erro menor que 5 cm | E1 |
-| A3 | 🔴 P0 | **Aproximação autônoma**: centralizar o objeto na imagem (controle P) e avançar devagar até a distância de coleta, **sem encostar**, porque objeto empurrado não pontua | Dez aproximações seguidas sem tocar no objeto | V2, A2 |
-| A4 | 🟠 P1 | Odometria: encoders e MPU-6050, com o raio da roda e a bitola calibrados | Erro menor que 10 cm após uma volta de 2 m | A2, E6 |
-| A5 | 🟠 P1 | **Retorno autônomo à área verde** segurando o objeto, o que dobra os pontos | Entra na zona sozinho em 7 de 10 tentativas | V3, A4 |
-| A6 | 🟠 P1 | Padrão de busca em zigue-zague, com faixas definidas pelo campo de visão real e desvio das paredes | Cobre a arena 2 × 2 m em menos de 60 s | A4 |
-| A7 | 🟢 P2 | Escolher o próximo alvo pelos pontos em relação à distância. O icosaedro vale 16 (4 cada) e a barra com furo vale 8. | Ordem de coleta definida automaticamente | V2 |
+| A1 | ✅ código | **Máquina de estados** com os 6 estados do contrato, no PC (`autonomia/fsm.py`). O Menu alterna Manual e Autônomo, e operador e autonomia nunca comandam as rodas ao mesmo tempo. **Falta:** testar no robô e conferir os estados no MQTT do professor. | Os estados aparecem no MQTT e as transições são registradas | C1 |
+| A2 | 🔴 P0 | **Controle PI de velocidade das rodas** no Mega, a partir dos encoders (720 contagens por volta). Hoje o `M` é PWM em malha aberta. A autonomia converte m/s em comando supondo 0,3 m/s e 1,8 rad/s no máximo (`config/autonomia.json` → `comando`): medir esses valores. | O robô anda 1 m reto com erro menor que 5 cm | E1 |
+| A3 | 🔴 P0 | **Aproximação autônoma** pela tag do objeto: código pronto (alinha, avança devagar, para a 18 cm ±3 cm, recua se passar). **Falta:** ajustar `dist_parada_m` e os ganhos no robô real, **sem encostar** no objeto. | Dez aproximações seguidas sem tocar no objeto | V2b, A2 |
+| A4 | 🟢 P2 | Odometria: encoders e MPU-6050, com o raio da roda e a bitola calibrados. Com as tags, só ajuda no giro da busca e quando nenhuma tag está à vista. | Erro menor que 10 cm após uma volta de 2 m | A2, E6 |
+| A5 | 🟠 P1 | **Retorno autônomo à descarga** segurando o objeto (pontos em dobro): código pronto, vai até a tag da descarga. **Falta:** confirmar o ID dessa tag (hoje `id_descarga` = 0) ou, se não houver tag, usar a V3. | Entra na zona sozinho em 7 de 10 tentativas | V4, A2 |
+| A6 | 🟢 P2 | Busca: hoje gira 360° anotando as tags e, se não vê nenhuma, anda 40 cm e gira de novo. Zigue-zague e desvio das paredes só se isso não bastar na arena. | Encontra alguma tag em menos de 15 s de qualquer ponto da arena | V2b |
+| A7 | ✅ código | Escolher o próximo alvo pelos pontos em relação à distância (`autonomia/alvo.py`). | Ordem de coleta definida automaticamente | — |
+| A8 | 🟠 P1 | Ajustar com o YOLO novo os limiares da confirmação da classe em ARTEFATO_ENCONTRADO (`yolo.conf_min` = 0,6, `n_quadros` = 5) | O juiz recebe a classe certa em 9 de 10 objetos | V1 |
 
-Proposta de máquina de estados, com os nomes do contrato. **O significado exato de cada estado precisa ser confirmado com o professor.**
+Máquina de estados implementada (`autonomia/fsm.py`):
 
 ```mermaid
 stateDiagram-v2
     [*] --> IDLE
-    IDLE --> BUSCA: Menu = Autônomo e auto-teste ok
-    BUSCA --> BUSCA_ARTEFATO: objeto detectado de forma estável
-    BUSCA_ARTEFATO --> ARTEFATO_ENCONTRADO: alinhado e na distância de coleta, parado
-    BUSCA_ARTEFATO --> BUSCA: alvo perdido
-    ARTEFATO_ENCONTRADO --> COLETA: operador assume (Manual)
-    COLETA --> IDLE: troca de ferramenta (robô totalmente parado)
-    IDLE --> COLETA: ferramenta trocada
-    COLETA --> NAVEGACAO: objeto preso, braço recolhido, Menu = Autônomo
-    NAVEGACAO --> BUSCA: entrou na área verde (pontos em dobro)
-    NAVEGACAO --> COLETA: perdeu a zona, operador pilota (pontos simples)
-    BUSCA --> IDLE: B, E-stop ou perda de comunicação
-    BUSCA_ARTEFATO --> IDLE: B, E-stop ou perda de comunicação
-    NAVEGACAO --> IDLE: B, E-stop ou perda de comunicação
+    IDLE --> BUSCA: Menu = Autônomo e rodada RUNNING
+    BUSCA --> NAVEGACAO: girou 360°, escolheu o alvo e a tag está à vista
+    NAVEGACAO --> BUSCA_ARTEFATO: tag do objeto a menos de 50 cm
+    NAVEGACAO --> BUSCA: tag sumiu por mais de 3 s
+    BUSCA_ARTEFATO --> ARTEFATO_ENCONTRADO: parado a 18 cm, alinhado
+    BUSCA_ARTEFATO --> NAVEGACAO: tag perdida por mais de 1 s
+    ARTEFATO_ENCONTRADO --> COLETA: YOLO confirmou a classe (ou 4 s): Manual
+    COLETA --> BUSCA: Y = objeto preso, alvo vira a descarga
+    NAVEGACAO --> COLETA: chegou à tag da descarga: operador solta
+    COLETA --> BUSCA: Y depois da descarga: próximo alvo
+    BUSCA --> IDLE: B, E-stop ou rodada parada
+    NAVEGACAO --> IDLE: B, E-stop ou rodada parada
+    BUSCA_ARTEFATO --> IDLE: B, E-stop ou rodada parada
 ```
 
 ### 3.6 Documentação e entrega
@@ -235,20 +246,21 @@ flowchart TD
     M1["M1 braço montado"] --> M4["M4 calibrar servos"]
     E2 --> M4
     M3["M3 suporte da câmera"] --> V1["V1 retreinar YOLO"]
-    V1 --> V2["V2 distância no chão"]
-    V2 --> C3["C3 visão volta ao Pi"]
-    C3 --> A1["A1 máquina de estados"]
+    M3 --> V2b["V2b validar AprilTags<br/>na câmera real"]
+    V1 --> A8["A8 limiares do YOLO"]
+    C1 --> A1["A1 FSM no robô real<br/>(código pronto)"]
     A2 --> A3["A3 aproximação autônoma"]
-    V2 --> A3
+    V2b --> A3
     A1 --> A3
     A3 --> PROVA(["Ensaio de prova<br/>4 min na arena"])
+    A8 --> PROVA
     M4 --> PROVA
-    A3 --> A5["A5 retorno à área verde"]
-    V3["V3 detectar área verde"] --> A5
+    A3 --> A5["A5 retorno à descarga"]
+    V4["V4 ID da tag da descarga"] --> A5
     A5 --> PROVA
 
     classDef critico fill:#ffcdd2,stroke:#c62828,color:#7f0000
-    class E1,E2,E3,C1,M1,M3,M4,V1,V2,C3,A1,A2,A3 critico
+    class E1,E2,E3,C1,M1,M3,M4,V1,V2b,A1,A2,A3 critico
 ```
 
 ### Sugestão para as próximas duas semanas
@@ -260,12 +272,11 @@ flowchart TD
    - Guilherme: coletar fotos da Pi Camera v2 na arena para o V1, assim que o suporte da câmera ficar pronto.
 2. **Meta da semana:** o robô liga sozinho, transmite vídeo e é pilotado pelo controle, com o braço respondendo. Isso já cobre a parte **manual** da prova.
 3. **Semana seguinte:**
-   - Guilherme: V2.
-   - Pedro: C3.
-   - Pedro e Guilherme: A2 e A1.
+   - Guilherme: V2b (AprilTags na câmera real) e terminar o V1.
+   - Pedro e Guilherme: A2 e testar a A1 no robô.
    - João: M4 com o braço montado.
 4. **Primeira demonstração de autonomia (A3):** o robô encontra um objeto, para na frente dele sem encostar e passa para Manual. É o **requisito mínimo das regras**. Ele vem antes do retorno autônomo.
-5. **Só depois:** o retorno à área verde (A5, V3), a odometria (A4) e a busca em zigue-zague (A6). Esses itens dão os pontos em dobro, mas não são obrigatórios.
+5. **Só depois:** o retorno à descarga (A5), que dá os pontos em dobro mas não é obrigatório. O código já existe; falta o ID da tag. Odometria (A4) e zigue-zague (A6) só se a busca girando não bastar.
 6. **Ensaio geral:** três tentativas cronometradas de 4 minutos, com troca de ferramenta, para medir o tempo médio de coleta.
 
 ---
@@ -285,7 +296,8 @@ Também dá para gravar pela IDE do Arduino. Instale as bibliotecas **Encoder** 
 ## 6. Perguntas para o professor
 
 - [ ] Qual é o significado exato de cada estado do contrato (`BUSCA`, `NAVEGACAO`, `BUSCA_ARTEFATO`, `ARTEFATO_ENCONTRADO`, `COLETA`)? Qual estado usar durante a troca de ferramenta?
-- [ ] Haverá AprilTags nos objetos ou na área de resgate? Que família e que tamanho?
+- [x] Haverá AprilTags nos objetos? **Sim, uma para cada objeto** (confirmado pelo professor).
+- [ ] Qual é a família e o tamanho das tags? A área de descarga também tem tag? Com qual ID?
 - [ ] A câmera da arena pode ser usada **pelo software** para localizar o robô, ou só pelo operador?
 - [ ] Depois de uma intervenção manual, o robô ainda ganha os pontos em dobro se entrar sozinho na área verde?
 - [ ] Qual é a data da prova e qual rede Wi-Fi será usada? Hoje tudo funciona na LabIoT; a rede Wi-Fi PUC não alcança o Pi.
