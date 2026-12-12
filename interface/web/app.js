@@ -145,7 +145,14 @@ async function carregarVideos() {
     el.dataset.id = v.id;
     el.innerHTML = `<img alt="${v.nome}" src="/video/${v.id}.mjpg?t=${Date.now()}">
       <span class="rotulo"></span><span class="info">conectando…</span>
-      <button class="foto" title="Salvar foto deste vídeo neste computador (tecla F)">📷</button>`;
+      <button class="foto" title="Salvar foto deste vídeo neste computador (tecla F)">📷</button>
+      <button class="foto girar" style="right:56px" title="Girar este vídeo 180° (no PC)">⟳</button>`;
+    el.querySelector(".girar").addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const r = await fetch("/api/visao", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ girar_video: v.id }) }).then((x) => x.json()).catch(() => ({ ok: false }));
+      aviso(r.ok ? `${v.nome}: ${r.girar ? "girado 180°" : "sem giro"}` : "Não foi possível girar");
+    });
     el.querySelector(".rotulo").textContent = v.nome;
     el.querySelector(".foto").addEventListener("click", (ev) => {
       ev.stopPropagation(); // não ampliar o vídeo
@@ -346,6 +353,27 @@ function desenharAutonomia(ctx, P, pose) {
       if (a.tag === au.alvo) posAlvo = [ax, ay];
     }
   }
+  // pose que a FSM estima (soma dos comandos): círculo vazado; ponto de observação do plano B: x
+  const pe = au.pose_estimada;
+  if (pe) {
+    const [ex, ey] = P(pe.x_m, pe.y_m);
+    ctx.strokeStyle = cor("--texto-2");
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.arc(ex, ey, 9, 0, 2 * Math.PI); ctx.stroke();
+    const [hx, hy] = P(pe.x_m + 0.12 * Math.cos(rad(pe.yaw_deg)), pe.y_m + 0.12 * Math.sin(rad(pe.yaw_deg)));
+    ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(hx, hy); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  if (au.ponto_observacao) {
+    const [ox, oy] = P(au.ponto_observacao[0], au.ponto_observacao[1]);
+    ctx.strokeStyle = cor("--destaque");
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(ox - 6, oy - 6); ctx.lineTo(ox + 6, oy + 6);
+    ctx.moveTo(ox + 6, oy - 6); ctx.lineTo(ox - 6, oy + 6);
+    ctx.stroke();
+  }
   ctx.textAlign = "start";
   if (!pose) return;
   const yaw = rad(pose.yaw_deg);
@@ -472,6 +500,7 @@ function receberTelemetria(d) {
   if (rastro.length > 600) rastro.shift();
   atualizarInfoVideos(d.videos);
   atualizarVisao(d.visao, d.juiz);
+  atualizarTags(d.apriltags, d.modo);
   atualizarControlePi(d.controle);
   atualizarAutonomia(d.autonomia);
 }
@@ -559,8 +588,11 @@ function atualizarVisao(v, j) {
     $("chk-caixas").checked = v.mostrar;
     $("rng-conf").value = Math.round(v.conf_min * 100);
     $("l-conf").textContent = v.conf_min.toFixed(2);
+    const sel = $("sel-modelo");
+    for (const m of v.modelos ?? []) sel.append(new Option(m, m));
     visaoIniciada = true;
   }
+  if (!trocandoModelo && document.activeElement !== $("sel-modelo")) $("sel-modelo").value = v.modelo_caminho;
   const velho = v.idade_ms == null || v.idade_ms > 1500;
   $("v-info").textContent = velho
     ? `${v.modelo} · sem quadros novos`
@@ -583,6 +615,58 @@ function atualizarVisao(v, j) {
   }
 }
 
+// ---- AprilTags: lista, mira e botão "Seguir AprilTag" (servidor: SeguidorTags)
+let seguirTag = false;
+function atualizarTags(a, modo) {
+  $("tags").hidden = !a;
+  if (!a) return;
+  seguirTag = a.seguir;
+  const btn = $("btn-seguir");
+  btn.classList.toggle("ativo", a.seguir);
+  btn.textContent = a.seguir ? "Parar de seguir" : "Seguir AprilTag";
+  $("btn-coletado").classList.toggle("ativo", !!a.retorno);
+  $("btn-coletado").textContent = a.retorno ? "Voltando à base…" : "Artefato coletado → base";
+  const [v, w] = a.cmd_pi;
+  $("tg-motivo").textContent = a.ativo
+    ? `${a.motivo} · Pi: linear ${v.toFixed(2)} · giro ${w.toFixed(2)}${a.pi ? "" : " (Pi desconectado)"}`
+    : a.motivo + (a.seguir && modo !== "AUTONOMO" ? " — aperte Autônomo" : "");
+  $("tg-info").textContent = a.fps ? `${a.familia} · ${a.fps} quadros/s · ${a.ms} ms` : `${a.familia} · sem quadros novos`;
+  const mira = $("tg-mira");
+  mira.querySelectorAll(".marca").forEach((m) => m.remove());
+  for (const t of a.tags) {
+    const m = document.createElement("i");
+    m.className = "marca" + (a.ativo && t.id === a.alvo ? " alvo" : "");
+    m.style.left = `${50 + Math.max(-50, Math.min(50, (t.ang_deg / 31) * 50))}%`;
+    m.title = `tag ${t.id}`;
+    mira.append(m);
+  }
+  const corpo = $("tg-lista");
+  if (!a.tags.length) {
+    corpo.innerHTML = `<tr><td colspan="4" class="vazio">nenhuma tag à vista</td></tr>`;
+    return;
+  }
+  corpo.innerHTML = a.tags.map((t) => {
+    const lado = Math.abs(t.ang_deg) < 3 ? "de frente" : t.ang_deg > 0 ? "direita →" : "← esquerda";
+    const alvo = a.ativo && t.id === a.alvo ? " ◎" : "";
+    return `<tr><td>${t.id}${alvo}</td><td>${(t.dist_m * 100).toFixed(0)} cm</td>
+      <td>${t.ang_deg > 0 ? "+" : ""}${t.ang_deg.toFixed(1)}°</td><td>${lado}</td></tr>`;
+  }).join("");
+}
+$("btn-coletado").addEventListener("click", async () => {
+  const r = await fetch("/api/visao", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ coletado: true }),
+  }).then((x) => x.json()).catch(() => ({ ok: false }));
+  aviso(r.ok ? "Artefato coletado: indo devagar até a base de descarga" : (r.erro ?? "Não foi possível"));
+});
+$("btn-seguir").addEventListener("click", async () => {
+  const r = await fetch("/api/visao", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ seguir_tag: !seguirTag }),
+  }).then((x) => x.json()).catch(() => ({ ok: false }));
+  aviso(r.ok ? (r.seguir ? "Seguir AprilTag: ligado (age no modo Autônomo)" : "Seguir AprilTag: desligado") : (r.erro ?? "Não foi possível"));
+});
+
 async function ajustarVisao(dados) {
   const r = await fetch("/api/visao", {
     method: "POST",
@@ -592,6 +676,16 @@ async function ajustarVisao(dados) {
   if (!r.ok) aviso("Não foi possível ajustar o reconhecimento");
 }
 $("chk-caixas").addEventListener("change", (e) => ajustarVisao({ mostrar: e.target.checked }));
+let trocandoModelo = false;
+$("sel-modelo").addEventListener("change", async (e) => {
+  trocandoModelo = true;
+  e.target.disabled = true;
+  aviso(`Carregando ${e.target.value} …`);
+  await ajustarVisao({ modelo: e.target.value });
+  e.target.disabled = false;
+  trocandoModelo = false;
+  aviso(`Modelo: ${e.target.value}`);
+});
 $("rng-conf").addEventListener("input", (e) => ($("l-conf").textContent = (e.target.value / 100).toFixed(2)));
 $("rng-conf").addEventListener("change", (e) => ajustarVisao({ conf: e.target.value / 100 }));
 
@@ -1079,7 +1173,7 @@ function iniciarSerial() {
 //   View: carrinho <-> garra   B: PARAR   Menu: Manual <-> Autônomo
 //   carrinho: RT frente, LT ré, analógico esq. ←→ gira
 //   garra (cinemática direta): setas ← → = base, analógico esq. ↑↓ = ombro, dir. ↑↓ = cotovelo,
-//          RT fecha, LT abre, Y próxima ferramenta, A recolher
+//          RT fecha, LT abre, RB/LB pá (+/- graus), Y próxima ferramenta, A recolher
 // Ombro e cotovelo usam "âncora relativa": o analógico define um alvo a partir de onde a junta parou
 // (com curva de resposta: mais fino perto do centro); a junta caminha até o alvo com velocidade
 // máxima limitada, então movimentos bruscos do analógico viram movimento contínuo. Ao soltar, a junta
@@ -1092,10 +1186,12 @@ const ctl = {
   alvo: null, // para onde cada junta está indo
   ancora: null,
   garra: 0,
+  pa: null, // ângulo do servo da pá (null até o Arduino informar ou o config dar o inicial)
   ferramenta: 0,
   antes: [], // botões apertados no ciclo anterior (para detectar o toque)
   t: performance.now(),
   mexeu: false, // o operador já mexeu no braço (não sobrescrever com a posição vinda do Arduino)
+  posOk: false, // o Arduino já disse onde braço, garra e pá estão (antes disso não se manda nada a eles)
   conectado: false,
   enviando: false,
 };
@@ -1140,8 +1236,8 @@ function eixoAncorado(nome, v, alcance) {
 }
 
 // leva cada junta em direção ao alvo, no máximo junta_deg_s graus por segundo
-function aproximarJuntas(dt) {
-  const passo = ctl.cfg.suavizacao.junta_deg_s * dt;
+function aproximarJuntas(dt, degS = ctl.cfg.suavizacao.junta_deg_s) {
+  const passo = degS * dt;
   let chegou = true;
   for (const n of ["ombro_deg", "cotovelo_deg", "base_deg"]) {
     const falta = ctl.alvo[n] - ctl.juntas[n];
@@ -1187,6 +1283,51 @@ function lerControle() {
   ctl.conectado = true;
   ctl.nome = gp.id;
 
+  // Só a janela em foco comanda. Sem foco o navegador entrega o controle zerado, e uma segunda aba da
+  // interface aberta (ou esta, atrás de outra janela) ficaria mandando "parado" por cima de quem dirige.
+  if (!document.hasFocus()) {
+    if (ctl.comFoco) postarControle({ stop: true }); // acabou de perder o foco: para, uma vez
+    ctl.comFoco = false;
+    ctl.antes = [];
+    ctl.vel = [0, 0];
+    mostrarControle();
+    $("c-aviso").textContent = "Esta janela não está em foco: clique nela para comandar o robô.";
+    return;
+  }
+  ctl.comFoco = true;
+
+  // Entrada no Manual: braço, garra e pá vão DEVAGAR até a posição base (config posicao_manual).
+  // Enquanto isso o operador dirige, mas não mexe no braço; ao chegar, ele volta a mandar.
+  const emManual = ui.modo === "MANUAL" && !ui.estop;
+  const pm = ctl.cfg.posicao_manual;
+  // Só uma troca de modo PARA o Manual dispara a ida à posição base. Queda e volta da ligação com o
+  // Pi (posOk falso por um instante) ou soltar a emergência NÃO disparam: o braço fica onde está.
+  const modoManual = ui.modo === "MANUAL";
+  if (modoManual && !ctl.estavaManual) ctl.entradaPendente = true;
+  if (!modoManual) ctl.entradaPendente = false;
+  ctl.estavaManual = modoManual;
+  if (emManual && ctl.entradaPendente && ctl.posOk && pm) {
+    ctl.entradaPendente = false;
+    ctl.entrando = true;
+    ctl.mexeu = true; // a posição que chega do Arduino não pode mais sobrescrever o alvo
+    ctl.alvo ={ base_deg: pm.base_deg, ombro_deg: pm.ombro_deg, cotovelo_deg: pm.cotovelo_deg };
+    ctl.ancora = { ...ctl.alvo };
+    aviso("Manual: braço indo devagar para a posição base");
+  }
+  if (!emManual) ctl.entrando = false;
+  if (ctl.entrando) {
+    const chegouJuntas = (() => { aproximarJuntas(dt, pm.junta_deg_s); return ["base_deg", "ombro_deg", "cotovelo_deg"]
+      .every((n) => Math.abs(ctl.juntas[n] - ctl.alvo[n]) < 0.01); })();
+    const ir = (v, alvo, vel) => (Math.abs(alvo - v) <= vel * dt ? alvo : v + Math.sign(alvo - v) * vel * dt);
+    ctl.garra = ir(ctl.garra, pm.garra_pct, pm.garra_pct_s);
+    if (ctl.pa !== null) ctl.pa = ir(ctl.pa, pm.pa_deg, pm.pa_deg_s);
+    if (chegouJuntas && ctl.garra === pm.garra_pct && (ctl.pa === null || ctl.pa === pm.pa_deg)) {
+      ctl.entrando = false;
+      ctl.mexeu = true;
+      aviso("Braço na posição base");
+    }
+  }
+
   // botões que valem nos dois modos
   if (tocou(gp, BOTAO.B) && !ui.estop) enviar({ tipo: "estop", ativo: true });
   if (tocou(gp, BOTAO.VIEW)) ctl.modo = ctl.modo === "carrinho" ? "garra" : "carrinho";
@@ -1209,9 +1350,11 @@ function lerControle() {
   if (ctl.modo === "carrinho") {
     linear = rt - lt;
     angular = -lx; // contrato: angular + = girar à esquerda; analógico para a direita gira à direita
-    ctl.ancora = { ...ctl.juntas }; // braço termina o movimento em curso e fica parado enquanto dirige
-    ctl.alvo = { ...ctl.juntas };
-  } else {
+    if (!ctl.entrando) {
+      ctl.ancora = { ...ctl.juntas }; // braço termina o movimento em curso e fica parado enquanto dirige
+      ctl.alvo = { ...ctl.juntas };
+    }
+  } else if (!ctl.entrando) {
     const a = ctl.cfg.ancora;
     eixoAncorado("ombro_deg", -ly, a.ombro_deg); // para cima = ombro sobe
     eixoAncorado("cotovelo_deg", -ry, a.cotovelo_deg); // para cima = cotovelo sobe
@@ -1224,6 +1367,11 @@ function lerControle() {
     }
     aproximarJuntas(dt);
     ctl.garra = limitar2(ctl.garra + (rt - lt) * ctl.cfg.garra_por_segundo * dt, [0, 100]);
+    const pa = (gp.buttons[BOTAO.RB]?.pressed ? 1 : 0) - (gp.buttons[BOTAO.LB]?.pressed ? 1 : 0);
+    if (pa && ctl.cfg.pa && ctl.pa !== null) {
+      ctl.mexeu = true;
+      ctl.pa = limitar2(ctl.pa + pa * ctl.cfg.pa.deg_s * dt, ctl.cfg.pa.limites_deg);
+    }
     if (!comAutonomia && tocou(gp, BOTAO.Y)) {
       ctl.ferramenta = (ctl.ferramenta + 1) % ctl.cfg.ferramentas.length;
       aviso(`Ferramenta: ${ctl.cfg.ferramentas[ctl.ferramenta]}`);
@@ -1247,8 +1395,10 @@ function lerControle() {
     const j = ctl.juntas;
     postarControle({
       vel: [+linear.toFixed(3), +angular.toFixed(3)],
-      juntas: [+j.base_deg.toFixed(1), +j.ombro_deg.toFixed(1), +j.cotovelo_deg.toFixed(1)],
-      garra: Math.round(ctl.garra),
+      // braço, garra e pá só depois que o Arduino disse onde estão (senão o 1º comando os faria saltar)
+      juntas: ctl.posOk ? [+j.base_deg.toFixed(1), +j.ombro_deg.toFixed(1), +j.cotovelo_deg.toFixed(1)] : null,
+      garra: ctl.posOk ? Math.round(ctl.garra) : null,
+      pa: ctl.posOk && ctl.pa !== null ? +ctl.pa.toFixed(1) : null,
       ferramenta: ctl.cfg.ferramentas[ctl.ferramenta],
       stop: false,
     });
@@ -1294,7 +1444,7 @@ function mostrarControle() {
     $("c-juntas").textContent = `ombro ${ctl.juntas.ombro_deg.toFixed(0)}° · cotovelo ${ctl.juntas.cotovelo_deg.toFixed(0)}°`;
     $("c-base").textContent = `${ctl.juntas.base_deg.toFixed(0)}°`;
   }
-  $("c-garra").textContent = `${Math.round(ctl.garra)}% fechada`;
+  $("c-garra").textContent = `${Math.round(ctl.garra)}% fechada` + (ctl.pa === null ? "" : ` · pá ${ctl.pa.toFixed(0)}°`);
   $("c-ferr").textContent = ctl.cfg ? ctl.cfg.ferramentas[ctl.ferramenta] : "—";
   if (ctl.conectado) {
     $("c-aviso").textContent = ui.modo !== "MANUAL" || ui.estop
@@ -1323,7 +1473,15 @@ function atualizarControlePi(c) {
       (c.parado_por ? ` · parado (${c.parado_por})` : "");
   // começa de onde o Arduino diz que o braço está (resposta ao Q ou o que ele informou ao ligar)
   const j = c.posicao?.juntas ?? ja;
-  if (j && ctl.juntas && !ctl.mexeu) definirJuntas({ base_deg: j[0], ombro_deg: j[1], cotovelo_deg: j[2] });
+  // garra e pá também começam de onde o Arduino diz que estão; até lá nada vai a eles
+  const completo = j && s?.garra_arduino && s?.pa_arduino != null;
+  if (completo && ctl.juntas && (!ctl.mexeu || !ctl.posOk)) {
+    definirJuntas({ base_deg: j[0], ombro_deg: j[1], cotovelo_deg: j[2] });
+    ctl.garra = s.garra_arduino.pct;
+    ctl.pa = s.pa_arduino;
+    ctl.posOk = true;
+  }
+  if (!c.conectado || !s?.serial) ctl.posOk = false; // Pi ou Arduino caiu: espera a posição de novo
 }
 
 window.addEventListener("gamepadconnected", (e) => aviso(`Controle conectado: ${e.gamepad.id}`));

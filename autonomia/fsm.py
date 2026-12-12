@@ -4,6 +4,10 @@ Publica os 6 estados do contrato (IDLE, BUSCA, NAVEGACAO, BUSCA_ARTEFATO, ARTEFA
 COLETA), mas por dentro há só 3 comportamentos:
   - procurar ......................... BUSCA (subestados VARREDURA, ESCOLHER_ALVO, VOLTAR_AO_ALVO,
                                         REPOSICIONAR)
+    VARREDURA gira anotando as tags (e a classe que o YOLO vê junto de cada uma): uma volta inteira
+    ou, num canto, só o arco voltado para o centro. ESCOLHER_ALVO dá nota a cada tag (pontos,
+    distância e outras tags no caminho). Sem alvo, REPOSICIONAR vai ao próximo ponto de observação
+    da arena e varre de novo lá. A posição na arena é estimada somando os comandos (sem encoders).
   - ir até a tag ..................... NAVEGACAO (SEGUINDO_TAG, REENCONTRAR) e BUSCA_ARTEFATO
                                         (ALINHANDO, AVANCANDO, RECUANDO, CONFIRMANDO)
   - parado esperando o operador ...... IDLE, ARTEFATO_ENCONTRADO e COLETA (muda só o que o Y faz)
@@ -67,6 +71,7 @@ class Percepcao:
     t: float = 0.0
     tags: list = field(default_factory=list)
     artefatos: list = field(default_factory=list)
+    odom: Optional[tuple] = None  # (v m/s, w rad/s) medidos (encoders/IMU); None = usa o comando
     # espaço para a integração: tof_mm, pose... (campos novos não quebram a FSM)
 
     def tag(self, ident):
@@ -136,8 +141,18 @@ class Saida:
 
 # ------------------------------------------------------------------------------------------ FSM
 class MaquinaEstados:
-    def __init__(self, cfg):
+    def __init__(self, cfg, pose_inicial=None):
         self.cfg = cfg
+        ci = cfg.get("inicio", {})
+        self.lado = ci.get("lado_arena_m", 2.0)
+        self.pose0 = tuple(pose_inicial) if pose_inicial is not None else (
+            ci.get("x_m", 0.25), ci.get("y_m", 0.25), math.radians(ci.get("yaw_deg", 45.0)))
+        self.pose = list(self.pose0)  # (x, y, yaw) estimada, no referencial do "inicio"
+        self.varredura = None  # None = volta inteira; {"h1", "fase"} = arco do canto
+        self.obs_alvo, self.i_obs = None, 0  # ponto de observação do REPOSICIONAR
+        self.contorno = None  # ponto intermediário para passar ao lado de um objeto
+        self.votos_classe = {}  # tag -> {classe: votos} (YOLO junto da tag)
+        self.sentido_voltar = 1.0
         self.id_descarga = cfg["tags"]["id_descarga"]
         self.t = 0.0
         self.estado, self.sub = IDLE, ""
@@ -174,6 +189,7 @@ class MaquinaEstados:
         self.t_estado = self.t_sub = self.t
         if sub == "VARREDURA":
             self.t_varredura = self.t
+            self.varredura = self._plano_varredura()
         self.giro_acum = self.andado = 0.0
         self.votos = {}
         self._registrar(motivo)
@@ -182,6 +198,7 @@ class MaquinaEstados:
         self.sub, self.t_sub = sub, self.t
         if sub == "VARREDURA":
             self.t_varredura = self.t
+            self.varredura = self._plano_varredura()
         self.giro_acum = self.andado = 0.0
         self._registrar(motivo)
 
@@ -212,10 +229,45 @@ class MaquinaEstados:
         return s
 
     def _atualizar_inventario(self, p):
+        x, y, yaw = self.pose
         for tag in p.tags:
-            self.inventario[tag.id] = {"dist_m": tag.dist_m, "angulo_rad": tag.angulo_rad, "t": self.t}
+            rumo = yaw - tag.angulo_rad  # ângulo + = à direita
+            self.inventario[tag.id] = {"dist_m": tag.dist_m, "angulo_rad": tag.angulo_rad, "t": self.t,
+                                       "x": x + tag.dist_m * math.cos(rumo), "y": y + tag.dist_m * math.sin(rumo)}
             if self.alvo is not None and tag.id == self._tag_alvo():
                 self.t_visto_alvo, self.ult_ang_alvo = self.t, tag.angulo_rad
+        # classe de cada tag pelo YOLO: a detecção vota na única tag que está no mesmo ângulo
+        cy = self.cfg["yolo"]
+        tol = math.radians(cy.get("ang_assoc_deg", 8))
+        for a in p.artefatos:
+            if a.conf < cy["conf_min"]:
+                continue
+            perto = [t for t in p.tags if t.id != self.id_descarga and t.dist_m <= cy.get("dist_assoc_m", 1.0)
+                     and abs(t.angulo_rad - a.angulo_rad) <= tol]
+            if len(perto) == 1:
+                v = self.votos_classe.setdefault(perto[0].id, {})
+                v[a.classe] = v.get(a.classe, 0) + 1
+
+    def classes_vistas(self):
+        """{tag: classe} com pelo menos n_assoc votos do YOLO."""
+        n = self.cfg["yolo"].get("n_assoc", 3)
+        out = {}
+        for tag, v in self.votos_classe.items():
+            classe, votos = max(v.items(), key=lambda kv: kv[1])
+            if votos >= n:
+                out[tag] = classe
+        return out
+
+    def _plano_varredura(self):
+        """Num canto (perto de duas paredes), varre só o arco voltado para o centro da arena."""
+        cb, ci = self.cfg["busca"], self.cfg.get("inicio", {})
+        arco = math.radians(cb.get("arco_canto_deg", 0))
+        r = ci.get("raio_canto_m", 0.45)
+        x, y, _ = self.pose
+        if not arco or arco >= self._volta_rad() or min(x, self.lado - x) >= r or min(y, self.lado - y) >= r:
+            return None
+        centro = math.atan2(self.lado / 2 - y, self.lado / 2 - x)
+        return {"h1": centro - arco / 2, "arco": arco, "fase": 1}
 
     def _pedir(self, m):
         if m not in ("AUTONOMO", "MANUAL", "ESPERA"):
@@ -230,8 +282,17 @@ class MaquinaEstados:
         self.pedido = m
 
     # ------------------------------------------------------------------ passo
+    def _integrar_pose(self, p, dt):
+        v, w = p.odom if p.odom is not None else self.ult_vel
+        x, y, yaw = self.pose
+        yaw = (yaw + w * dt + math.pi) % (2 * math.pi) - math.pi
+        m = 0.08
+        self.pose = [min(self.lado - m, max(m, x + v * math.cos(yaw) * dt)),
+                     min(self.lado - m, max(m, y + v * math.sin(yaw) * dt)), yaw]
+
     def passo(self, p, arena, ev, dt):
         self.t += dt
+        self._integrar_pose(p, dt)
         self._atualizar_inventario(p)
         if ev.modo_pedido:
             self._pedir(ev.modo_pedido)
@@ -296,20 +357,21 @@ class MaquinaEstados:
             if self.carregando and p.tag(self.id_descarga):
                 self._ir(NAVEGACAO, "SEGUINDO_TAG", "tag da descarga à vista")
                 return 0.0, 0.0
-            w = cb["giro_rad_s"]
-            self.giro_acum += abs(w) * dt
-            if self.giro_acum < self._volta_rad():
-                return comp.girar_procurando(w)
+            vel = self._girar_varredura(dt)
+            if vel is not None:
+                return vel
             if self.carregando:
                 if cb["andar_se_nada_visto"]:
-                    self._mudar_sub("REPOSICIONAR", "deu uma volta sem ver a descarga: anda um trecho (plano B)")
+                    self._mudar_sub("REPOSICIONAR", "varreu sem ver a descarga: muda de lugar (plano B)")
                 else:
                     self._mudar_sub("VARREDURA", "deu uma volta sem ver a descarga: gira de novo")
                     if not self.aviso_volta_dado:
                         self._avisar("Descarga não encontrada: confira o ID da tag no config")
                         self.aviso_volta_dado = True
                 return 0.0, 0.0
-            self._mudar_sub("ESCOLHER_ALVO", f"deu uma volta anotando {len(self.inventario)} tag(s)")
+            n = sum(1 for v in self.inventario.values() if v["t"] >= self.t_varredura)
+            volta = "varreu o arco do canto" if self.varredura else "deu uma volta"
+            self._mudar_sub("ESCOLHER_ALVO", f"{volta} vendo {n} tag(s)")
 
         if self.sub == "ESCOLHER_ALVO":
             excluidos = self._excluidos()
@@ -317,7 +379,7 @@ class MaquinaEstados:
             # estar fora do alcance daqui (o inventário antigo continua valendo para "ainda resta?")
             recentes = {k: v for k, v in self.inventario.items() if v["t"] >= self.t_varredura}
             alvo, nota = escolher_alvo(arena.manifest, self.cfg["pontos"], recentes, excluidos,
-                                       self.cfg, so_vistas=True)
+                                       self.cfg, so_vistas=True, classes=self.classes_vistas(), pose=self.pose)
             if alvo is not None:
                 self.alvo = alvo
                 if p.tag(alvo):
@@ -326,13 +388,13 @@ class MaquinaEstados:
                     self._mudar_sub("VOLTAR_AO_ALVO", f"alvo escolhido: tag {alvo} (nota {nota:.1f})")
                 return 0.0, 0.0
             resta, _ = escolher_alvo(arena.manifest, self.cfg["pontos"], self.inventario, excluidos,
-                                     self.cfg, so_vistas=False)
+                                     self.cfg, so_vistas=False, classes=self.classes_vistas())
             if resta is None and arena.manifest:
                 self.ocioso_por = "nenhum alvo restante"
                 self._ir(IDLE, "", "nenhum alvo restante")
                 self._avisar("Nenhum alvo restante")
             elif cb["andar_se_nada_visto"]:
-                self._mudar_sub("REPOSICIONAR", "nenhuma tag elegível vista: anda um trecho (plano B)")
+                self._mudar_sub("REPOSICIONAR", "nenhuma tag elegível vista: muda de lugar (plano B)")
             else:
                 self.ocioso_por = "nenhuma tag elegível vista"
                 self._ir(IDLE, "", "nenhuma tag elegível vista e plano B desligado")
@@ -343,9 +405,15 @@ class MaquinaEstados:
             if p.tag(self._tag_alvo()):
                 self._ir(NAVEGACAO, "SEGUINDO_TAG", "tag do alvo à vista")
                 return 0.0, 0.0
-            recente = self.t - self.t_visto_alvo < cb["memoria_lado_s"]
-            sentido = -1.0 if recente and self.ult_ang_alvo > 0 else 1.0  # sem IMU: gira até rever
-            w = sentido * cb["giro_rad_s"]
+            if self.giro_acum == 0.0:  # o sentido é decidido uma vez: recalcular faria o robô oscilar
+                recente = self.t - self.t_visto_alvo < cb["memoria_lado_s"]
+                self.sentido_voltar = -1.0 if recente and self.ult_ang_alvo > 0 else 1.0
+                onde = self.inventario.get(self._tag_alvo())
+                if not recente and onde is not None and "x" in onde:  # lado mais curto até onde foi vista
+                    x, y, yaw = self.pose
+                    rel = (math.atan2(onde["y"] - y, onde["x"] - x) - yaw + math.pi) % (2 * math.pi) - math.pi
+                    self.sentido_voltar = 1.0 if rel >= 0 else -1.0  # + = à esquerda
+            w = self.sentido_voltar * cb["giro_rad_s"]
             self.giro_acum += abs(w) * dt
             if self.giro_acum >= self._volta_rad():
                 if self.carregando:
@@ -358,6 +426,9 @@ class MaquinaEstados:
                 return 0.0, 0.0
             return comp.girar_procurando(w)
 
+        if self.sub == "REPOSICIONAR" and cb.get("pontos_observacao"):
+            return self._reposicionar(p, cb)
+
         if self.sub == "REPOSICIONAR":
             v, w = comp.andar_trecho(p.tags, cb)
             self.andado += abs(v) * dt
@@ -368,6 +439,104 @@ class MaquinaEstados:
 
         self._mudar_sub("VARREDURA", "início da BUSCA")
         return 0.0, 0.0
+
+    def _girar_varredura(self, dt):
+        """Velocidade da VARREDURA, ou None quando terminou (volta inteira ou arco do canto)."""
+        cb = self.cfg["busca"]
+        g = cb["giro_rad_s"]
+        vz = self.varredura
+        if vz is None:
+            self.giro_acum += g * dt
+            return comp.girar_procurando(g) if self.giro_acum < self._volta_rad() else None
+        if vz["fase"] == 1:  # vira até a borda direita do arco
+            erro = (vz["h1"] - self.pose[2] + math.pi) % (2 * math.pi) - math.pi
+            if abs(erro) > 0.05:
+                return comp.girar_procurando(math.copysign(g, erro))
+            vz["fase"], self.giro_acum = 2, 0.0
+        self.giro_acum += g * dt  # varre o arco da direita para a esquerda
+        return comp.girar_procurando(g) if self.giro_acum < vz["arco"] else None
+
+    def _reposicionar(self, p, cb):
+        """Plano B: vai ao próximo ponto de observação (pose estimada), desviando das tags à frente,
+        e varre de novo lá. Carregando, para assim que vê a descarga."""
+        if self.carregando and p.tag(self.id_descarga):
+            self.obs_alvo = None
+            self._ir(NAVEGACAO, "SEGUINDO_TAG", "tag da descarga à vista")
+            return 0.0, 0.0
+        x, y, yaw = self.pose
+        pontos = cb["pontos_observacao"]
+        if self.obs_alvo is None:
+            for k in range(len(pontos)):
+                px, py = pontos[(self.i_obs + k) % len(pontos)]
+                if math.hypot(px - x, py - y) > 0.3:
+                    self.obs_alvo, self.i_obs = (px, py), (self.i_obs + k + 1) % len(pontos)
+                    break
+            else:
+                self.obs_alvo, self.i_obs = tuple(pontos[self.i_obs]), (self.i_obs + 1) % len(pontos)
+            self._registrar(f"indo ao ponto de observação ({self.obs_alvo[0]:.2f}, {self.obs_alvo[1]:.2f})")
+        gx, gy = self.obs_alvo
+        d = math.hypot(gx - x, gy - y)
+        chegou = cb.get("chegou_m", 0.12)
+        if d < chegou or self.t - self.t_sub > cb.get("tempo_max_reposicionar_s", 20):
+            motivo = "chegou ao ponto de observação" if d < chegou else "tempo esgotado indo ao ponto"
+            self.obs_alvo = self.contorno = None
+            self._mudar_sub("VARREDURA", f"{motivo}: varre de novo")
+            return 0.0, 0.0
+        obst = self._obstaculos_xy(p)
+        vistos_xy = self._obstaculos_xy(p, so_vistos=True)  # a memória erra com a pose: só o que está à vista
+        # contorno: um objeto perto e no caminho vira um ponto intermediário ao lado dele; o lado
+        # escolhido vale até chegar lá (decidir a cada passo faria o robô oscilar parado)
+        if self.contorno is not None and math.hypot(self.contorno[0] - x, self.contorno[1] - y) < 0.10:
+            self.contorno = None
+        if self.contorno is None:
+            ux, uy = (gx - x) / d, (gy - y) / d
+            perto = []
+            for ox, oy in vistos_xy:
+                ao_longo = (ox - x) * ux + (oy - y) * uy
+                lat = -(ox - x) * uy + (oy - y) * ux  # + = à esquerda do caminho
+                if 0.0 < ao_longo < min(d, 0.6) and abs(lat) < 0.22:
+                    perto.append((ao_longo, lat, ox, oy))
+            if perto:
+                _, lat, ox, oy = min(perto)
+                lado = -1.0 if lat > 0 else 1.0  # objeto à esquerda do caminho: passa pela direita
+                m = self.lado
+                cx, cy = ox - lado * uy * 0.32, oy + lado * ux * 0.32
+                if not (0.15 < cx < m - 0.15 and 0.15 < cy < m - 0.15):  # do outro lado se cair na parede
+                    cx, cy = ox + lado * uy * 0.32, oy - lado * ux * 0.32
+                self.contorno = (cx, cy)
+                self._registrar(f"objeto no caminho: contorna por ({cx:.2f}, {cy:.2f})")
+        alvo = self.contorno or (gx, gy)
+        da = math.hypot(alvo[0] - x, alvo[1] - y)
+        ang = -((math.atan2(alvo[1] - y, alvo[0] - x) - yaw + math.pi) % (2 * math.pi) - math.pi)  # + = à direita
+        vistas = [t for t in p.tags if t.id != self.id_descarga]
+        v, w = comp.ir_ate_tag(TagVista(-1, da, ang), vistas, self.cfg["navegacao"], 0.0)
+        for ox, oy in obst:  # nunca empurra um objeto: colado à frente, só gira para longe dele
+            do = math.hypot(ox - x, oy - y)
+            ao = -((math.atan2(oy - y, ox - x) - yaw + math.pi) % (2 * math.pi) - math.pi)
+            if do < 0.20 and abs(ao) < math.radians(30):
+                v = 0.0
+                w = math.copysign(max(abs(w), 0.5), -ao if ao else w or 1.0)
+        return v, w
+
+    def _obstaculos_xy(self, p, so_vistos=False):
+        """(x, y) dos objetos à vista e dos vistos há pouco (até 30 s), pela pose estimada. Concluídos e o
+        carregado não estão mais onde foram vistos; os que falharam continuam lá."""
+        x, y, yaw = self.pose
+        out, vistos = [], set()
+        for t in p.tags:
+            if t.id == self.id_descarga:
+                continue
+            vistos.add(t.id)
+            r = yaw - t.angulo_rad
+            out.append((x + t.dist_m * math.cos(r), y + t.dist_m * math.sin(r)))
+        if so_vistos:
+            return out
+        fora = self._excluidos() - set(self.falhas)
+        for tid, inf in self.inventario.items():
+            if tid in vistos or tid in fora or tid == self.id_descarga or "x" not in inf or self.t - inf["t"] > 30:
+                continue
+            out.append((inf["x"], inf["y"]))
+        return out
 
     # ------------------------------------------------------------------ ir até a tag
     def _navegacao(self, p, arena, ev, dt):

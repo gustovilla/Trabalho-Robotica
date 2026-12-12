@@ -1,6 +1,6 @@
 # Pendências do RoboCatch
 
-Situação em **01/12/2026**, revisada em **08/12/2026**: o professor confirmou que **haverá uma AprilTag para cada objeto**, e a máquina de estados já está no código (`autonomia/`). Este arquivo se baseia em três fontes:
+Situação em **01/12/2026**, revisada em **08/12/2026** e **09/12/2026**: o professor confirmou que **haverá uma AprilTag para cada objeto**, e a máquina de estados já está no código (`autonomia/`). Este arquivo se baseia em três fontes:
 
 - o enunciado e as regras do jogo (`PreProjeto_RegrasDoJogo_Projeto Robótica.pdf`);
 - o relatório pós-pré-projeto (out/2026);
@@ -35,8 +35,8 @@ flowchart LR
     subgraph GS["Ground station (PC)"]
         XBOX["Controle Xbox"]:::feito
         UI["Interface web<br/>vídeo, telemetria, braço, arena"]:::feito
-        YOLO["YOLO s no PC<br/>(falsos positivos)"]:::parcial
-        TAGS["AprilTags<br/>distância e ângulo"]:::parcial
+        YOLO["YOLO Pi Camera n/s/m no PC<br/>(falta validar na arena)"]:::parcial
+        TAGS["AprilTags na interface<br/>e botão Seguir"]:::parcial
         FSM["Máquina de estados<br/>e autonomia (no PC)"]:::parcial
     end
 
@@ -115,9 +115,20 @@ Legenda das cores: **verde** = funcionando, **amarelo** = existe mas incompleto 
   - ida até a tag e aproximação fina parando a 18 cm;
   - confirmação da classe pelo YOLO e envio ao juiz;
   - ida até a tag da descarga;
-  - arena simulada e 32 testes.
+  - arena simulada e testes (hoje 50 no total).
   Falta testar no robô real.
+- [x] Navegação na arena (09/12), em `autonomia/fsm.py`:
+  - **pose estimada** pela soma dos comandos, a partir da pose inicial em `config/autonomia.json` → `inicio` (origem no canto onde o robô começa);
+  - **varredura do canto**: perto de duas paredes, varre só 120° voltados para o centro, em vez de 360°;
+  - **pontos de observação**: sem alvo à vista, vai ao centro da arena (depois a outros pontos) e varre de novo lá, contornando os objetos à vista;
+  - **caminho livre**: na escolha do alvo, cada outra tag perto da linha reta até ele tira 2,5 pontos;
+  - **classe pelo YOLO na varredura**: sem manifest, o objeto ao lado de cada tag dá a classe e os pontos.
+  Na simulação de 4 min: 7 objetos entregues e nenhum derrubado (antes, 5). Com o robô girando 20% menos ou mais que o comandado, 6 entregues; com 20% a mais, 1 derrubado em 6 rodadas, na ida até a descarga. Por isso a A2 (velocidade real = comandada) e o giro do MPU-6050 importam: entram pelo campo `Percepcao.odom`.
 - [x] Detector de AprilTags (`visao/apriltags.py`, tag25h9, com a calibração da câmera).
+- [x] YOLO retreinado com fotos da Pi Camera v2: `pesos/pesos_picamera_yolo26_n.pt`, `_s.pt` e `_m.pt` (09/12). No PC, o s rodou a cerca de 4 a 7 det/s, e o n a cerca de 12. Numa cena de teste os dois acharam os mesmos 4 objetos; o s com confiança um pouco maior (0,88 a 0,94).
+- [x] Seletor **Modelo** na interface ("Artefatos detectados"): troca o peso do YOLO sem reiniciar o servidor. Ao reiniciar, volta ao `--yolo` da configuração `interface-pi`.
+- [x] Pi Camera girada 180° no Pi (`camera_pi.py --rotacao 180`, na linha da câmera do `robo.sh`). O PC espelha o centro óptico da calibração (`config/autonomia.json` → `camera.rotacao_deg`); sem isso o ângulo das tags e dos artefatos errava cerca de 4°.
+- [x] **AprilTags na interface** (09/12, sem `--autonomia`): contorno, id, distância e ângulo de cada tag no vídeo do Pi e painel "AprilTags" com lista e mira. Botão **Seguir AprilTag**: no modo Autônomo, vira para o lado da tag e anda reto até 30 cm dela (no máximo 0,10 m/s e 0,8 rad/s, em `config/autonomia.json` → `seguir_tag`). Para se perder a tag; o joystick fica de fora enquanto segue. **Falta:** testar com uma tag real e com o carrinho andando.
 
 ---
 
@@ -167,9 +178,9 @@ O relatório final e a apresentação precisam ser atualizados. Hoje o relatóri
 
 | # | Nível | Tarefa | Pronto quando | Depende de |
 |---|---|---|---|---|
-| V1 | 🔴 P0 | Retreinar o YOLO com fotos da **Pi Camera v2 na arena**, incluindo imagens de fundo sem objetos. Em andamento: 323 fotos rotuladas no Roboflow (projeto "Artefatos PiCamera", versão 1); falta treinar e gerar o `weights.pt`. | Quase nenhum falso positivo no chão e nas paredes laranja. Definir um limiar de confiança por classe. | M3 |
+| V1 | 🔴 P0 | Retreinar o YOLO com fotos da **Pi Camera v2 na arena**, incluindo imagens de fundo sem objetos. **Treinado (09/12):** 323 fotos do Roboflow ("Artefatos PiCamera", v1), pesos n, s e m em `pesos/`; o s foi escolhido por enquanto. **Falta:** conferir falsos positivos na arena e definir o limiar por classe. | Quase nenhum falso positivo no chão e nas paredes laranja. Definir um limiar de confiança por classe. | M3 |
 | ~~V2~~ | — | ~~Estimar a posição do objeto no chão pela caixa do YOLO~~. **Não é mais necessário:** cada objeto tem uma AprilTag, e a distância e o ângulo saem da pose da tag. | — | — |
-| V2b | 🔴 P0 | Validar a pose das AprilTags na arena com a câmera real: tamanho real da tag (hoje `tamanho_m` = 0,04), distância máxima de detecção e erro da distância | Erro menor que 3 cm a 50 cm; tags detectadas a pelo menos 1,5 m | M3 |
+| V2b | 🔴 P0 | Validar a pose das AprilTags na arena com a câmera real: tamanho real da tag (hoje `tamanho_m` = 0,04), distância máxima de detecção e erro da distância. O painel "AprilTags" da interface já mostra distância e ângulo ao vivo para essa medição. | Erro menor que 3 cm a 50 cm; tags detectadas a pelo menos 1,5 m | M3 |
 | V3 | 🟢 P2 | Detectar a **área de resgate verde** (fita) por cor (HSV). Só é necessário se a área de descarga não tiver AprilTag própria. | Direção e distância da zona a partir de qualquer ponto da arena | M3 |
 | V4 | 🟠 P1 | ~~Perguntar se há AprilTags~~ (**confirmado: uma por objeto**). Falta perguntar se a câmera da arena pode ser usada para localizar o robô e qual é o ID da tag da descarga | Resposta registrada na seção 6 | — |
 | V5 | 🟢 P2 | Identificar a ferramenta certa para cada classe (pinça 1, pinça 2 ou vassoura) e mostrar a sugestão na interface | A interface sugere a ferramenta quando o objeto é detectado | V1 |
@@ -196,10 +207,10 @@ O código da autonomia já existe (`autonomia/`, rodando no PC) e é guiado pela
 |---|---|---|---|---|
 | A1 | ✅ código | **Máquina de estados** com os 6 estados do contrato, no PC (`autonomia/fsm.py`). O Menu alterna Manual e Autônomo, e operador e autonomia nunca comandam as rodas ao mesmo tempo. **Falta:** testar no robô e conferir os estados no MQTT do professor. | Os estados aparecem no MQTT e as transições são registradas | C1 |
 | A2 | 🔴 P0 | **Controle PI de velocidade das rodas** no Mega, a partir dos encoders (720 contagens por volta). Hoje o `M` é PWM em malha aberta. A autonomia converte m/s em comando supondo 0,3 m/s e 1,8 rad/s no máximo (`config/autonomia.json` → `comando`): medir esses valores. | O robô anda 1 m reto com erro menor que 5 cm | E1 |
-| A3 | 🔴 P0 | **Aproximação autônoma** pela tag do objeto: código pronto (alinha, avança devagar, para a 18 cm ±3 cm, recua se passar). **Falta:** ajustar `dist_parada_m` e os ganhos no robô real, **sem encostar** no objeto. | Dez aproximações seguidas sem tocar no objeto | V2b, A2 |
+| A3 | 🔴 P0 | **Aproximação autônoma** pela tag do objeto: código pronto (alinha, avança devagar, para a 18 cm ±3 cm, recua se passar). **Falta:** ajustar `dist_parada_m` e os ganhos no robô real, **sem encostar** no objeto. Primeiro passo: o botão **Seguir AprilTag** da interface (mesmo controle, mais devagar). | Dez aproximações seguidas sem tocar no objeto | V2b, A2 |
 | A4 | 🟢 P2 | Odometria: encoders e MPU-6050, com o raio da roda e a bitola calibrados. Com as tags, só ajuda no giro da busca e quando nenhuma tag está à vista. | Erro menor que 10 cm após uma volta de 2 m | A2, E6 |
 | A5 | 🟠 P1 | **Retorno autônomo à descarga** segurando o objeto (pontos em dobro): código pronto, vai até a tag da descarga. **Falta:** confirmar o ID dessa tag (hoje `id_descarga` = 0) ou, se não houver tag, usar a V3. | Entra na zona sozinho em 7 de 10 tentativas | V4, A2 |
-| A6 | 🟢 P2 | Busca: hoje gira 360° anotando as tags e, se não vê nenhuma, anda 40 cm e gira de novo. Zigue-zague e desvio das paredes só se isso não bastar na arena. | Encontra alguma tag em menos de 15 s de qualquer ponto da arena | V2b |
+| A6 | 🟢 P2 | Busca: ✅ código (09/12): varredura do canto, pontos de observação com contorno de objetos, caminho livre na nota e classe pelo YOLO. **Falta:** no robô real, conferir `inicio` (pose de largada) e `comando` (A2); ligar o ToF (E6) como parada de segurança para o que não tem tag (paredes, estruturas). | Encontra alguma tag em menos de 15 s de qualquer ponto da arena | V2b, A2 |
 | A7 | ✅ código | Escolher o próximo alvo pelos pontos em relação à distância (`autonomia/alvo.py`). | Ordem de coleta definida automaticamente | — |
 | A8 | 🟠 P1 | Ajustar com o YOLO novo os limiares da confirmação da classe em ARTEFATO_ENCONTRADO (`yolo.conf_min` = 0,6, `n_quadros` = 5) | O juiz recebe a classe certa em 9 de 10 objetos | V1 |
 
@@ -209,7 +220,8 @@ Máquina de estados implementada (`autonomia/fsm.py`):
 stateDiagram-v2
     [*] --> IDLE
     IDLE --> BUSCA: Menu = Autônomo e rodada RUNNING
-    BUSCA --> NAVEGACAO: girou 360°, escolheu o alvo e a tag está à vista
+    BUSCA --> NAVEGACAO: varreu (canto: 120°, senão 360°), escolheu o alvo e a tag está à vista
+    BUSCA --> BUSCA: nenhum alvo: vai ao ponto de observação e varre de novo
     NAVEGACAO --> BUSCA_ARTEFATO: tag do objeto a menos de 50 cm
     NAVEGACAO --> BUSCA: tag sumiu por mais de 3 s
     BUSCA_ARTEFATO --> ARTEFATO_ENCONTRADO: parado a 18 cm, alinhado

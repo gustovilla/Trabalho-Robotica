@@ -44,6 +44,12 @@ ap.add_argument("--mux-buffer", action="store_true",
 ap.add_argument("--carimbo", action="store_true",
                 help="diagnóstico: grava a hora do Pi (ms) como faixa de blocos no topo do vídeo, "
                      "para latencia/medir_atraso_video.py medir o atraso câmera -> interface")
+ap.add_argument("--awb", choices=["auto", "incandescent", "tungsten", "fluorescent", "indoor", "daylight", "cloudy"],
+                default="auto", help="modo do balanço de branco automático (no escuro o auto puxa para o roxo)")
+ap.add_argument("--ganhos-cor", default="", metavar="R,B",
+                help="desliga o balanço automático e fixa os ganhos de vermelho e azul (ex.: 1.6,1.4); menos azul tira o roxo")
+ap.add_argument("--saturacao", type=float, default=None,
+                help="saturação da cor (1 = normal, 0 = imagem em tons de cinza)")
 args = ap.parse_args()
 largura, altura = (int(v) for v in args.tamanho.lower().split("x"))
 
@@ -67,6 +73,32 @@ cfg_foto = picam2.create_still_configuration(
     transform=transform,
 )
 picam2.configure(cfg_video)
+
+
+def controles_cor():
+    """Controles de cor das opções --awb / --ganhos-cor / --saturacao (valem no vídeo e nas fotos)."""
+    from libcamera import controls as lc
+
+    c = {}
+    if args.ganhos_cor:
+        r, b = (float(x) for x in args.ganhos_cor.split(","))
+        c.update(AwbEnable=False, ColourGains=(r, b))
+    elif args.awb != "auto":
+        modos = {"incandescent": lc.AwbModeEnum.Incandescent, "tungsten": lc.AwbModeEnum.Tungsten,
+                 "fluorescent": lc.AwbModeEnum.Fluorescent, "indoor": lc.AwbModeEnum.Indoor,
+                 "daylight": lc.AwbModeEnum.Daylight, "cloudy": lc.AwbModeEnum.Cloudy}
+        c.update(AwbEnable=True, AwbMode=modos[args.awb])
+    if args.saturacao is not None:
+        c["Saturation"] = args.saturacao
+    return c
+
+
+COR = controles_cor()
+if COR:
+    cfg_video["controls"].update(COR)
+    cfg_foto.setdefault("controls", {}).update(COR)
+    picam2.configure(cfg_video)
+    print(f"cor: {COR}", flush=True)
 
 if args.carimbo:
     from picamera2 import MappedArray

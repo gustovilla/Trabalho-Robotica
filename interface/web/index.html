@@ -77,6 +77,7 @@
         <span id="v-info" class="mono pequeno">—</span>
       </div>
       <div class="visao-controles">
+        <label class="campo-linha">Modelo <select id="sel-modelo" title="Troca o peso do YOLO sem reiniciar (pesos/ e raiz do projeto)"></select></label>
         <label class="check"><input id="chk-caixas" type="checkbox" checked> Caixas no vídeo</label>
         <label class="campo-linha">Confiança mín. <span id="l-conf" class="mono">0.50</span>
           <input id="rng-conf" type="range" min="5" max="95" value="50"></label>
@@ -92,6 +93,23 @@
         </div>
         <ul id="j-lista" class="lista-juiz mono pequeno"><li class="vazio">nada enviado ainda</li></ul>
       </div>
+    </div>
+
+    <div id="tags" class="visao" hidden>
+      <div class="visao-topo">
+        <strong>AprilTags</strong>
+        <span id="tg-info" class="mono pequeno">—</span>
+      </div>
+      <div class="visao-controles">
+        <button id="btn-seguir" title="No modo Autônomo, vira para o lado da tag e anda reto até ela (o joystick fica de fora). Parada: B ou o botão de emergência.">Seguir AprilTag</button>
+        <button id="btn-coletado" title="Depois de pegar o artefato no Manual: passa para o Autônomo e leva o robô devagar até a base de descarga (tag 0). Parada: B ou o botão de emergência.">Artefato coletado → base</button>
+        <span id="tg-motivo" class="pequeno">desligado</span>
+      </div>
+      <div id="tg-mira" class="mira" title="Onde a tag está em relação ao centro da câmera (±31°)"><i class="mira-centro"></i></div>
+      <table class="tabela-visao">
+        <thead><tr><th>Tag</th><th>Distância</th><th>Ângulo</th><th>Lado</th></tr></thead>
+        <tbody id="tg-lista"><tr><td colspan="4" class="vazio">nenhuma tag à vista</td></tr></tbody>
+      </table>
     </div>
 
     <div class="cartoes">

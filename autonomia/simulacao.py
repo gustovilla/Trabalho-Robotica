@@ -9,7 +9,9 @@
   - conta os artefatos "derrubados": a frente do robô a menos de 5 cm de um deles.
 
 Coordenadas: x para a direita, y para cima, yaw em rad a partir do eixo x (mesmas do mapa da
-interface). O canto (0, 0) é o da área de descarga.
+interface). O robô começa no canto (0, 0), na pose do "inicio" do config (o mesmo referencial que a
+FSM usa para a pose estimada); a descarga fica no canto (2, 0). com_manifest=False simula um
+arena/state sem a lista tag -> artefato (a FSM tem de descobrir a classe pelo YOLO).
 """
 import math
 import random
@@ -48,8 +50,14 @@ class ArtefatoSim:
 
 
 class MundoSimulado:
-    def __init__(self, cfg, semente=0, layout=LAYOUT_PADRAO, pose=(0.70, 0.20, math.pi / 2),
-                 descarga=(0.10, 0.10), ruido=True, duracao_s=240.0):
+    def __init__(self, cfg, semente=0, layout=LAYOUT_PADRAO, pose=None,
+                 descarga=(1.90, 0.10), ruido=True, duracao_s=240.0, com_manifest=True,
+                 escala_cmd=(1.0, 1.0)):
+        if pose is None:
+            ci = cfg.get("inicio", {})
+            pose = (ci.get("x_m", 0.25), ci.get("y_m", 0.25), math.radians(ci.get("yaw_deg", 45.0)))
+        self.com_manifest = com_manifest
+        self.escala_cmd = escala_cmd  # robô real: anda/gira só uma fração do comando (erro da pose estimada)
         self.rng = random.Random(semente)
         self.id_descarga = cfg["tags"]["id_descarga"]
         self.artefatos = [ArtefatoSim(*a) for a in layout]
@@ -108,13 +116,15 @@ class MundoSimulado:
         return {a.tag: {"artefato": a.classe, "status": status[a.status]} for a in self.artefatos}
 
     def arena(self):
-        return Arena(rodando=self.rodando and self.t < self.duracao_s, manifest=self.manifest(),
+        return Arena(rodando=self.rodando and self.t < self.duracao_s,
+                     manifest=self.manifest() if self.com_manifest else {},
                      restante_s=max(0.0, self.duracao_s - self.t))
 
     # ------------------------------------------------------------------ dinâmica
     def passo(self, vel, dt):
         """Avança dt segundos com o comando vel = (v m/s, w rad/s) (None = parado)."""
         v_cmd, w_cmd = vel if vel is not None else (0.0, 0.0)
+        v_cmd, w_cmd = v_cmd * self.escala_cmd[0], w_cmd * self.escala_cmd[1]
         a = min(1.0, dt / 0.1)  # resposta de primeira ordem, ~0,1 s
         self.v += (v_cmd - self.v) * a
         self.w += (w_cmd - self.w) * a
@@ -145,7 +155,7 @@ class MundoSimulado:
         for a in self.artefatos:
             if a.tag == tag:
                 a.status = "descarregado"
-                a.x, a.y = self.descarga[0] + 0.15 + 0.03 * len(self.descarregados()), self.descarga[1] + 0.05
+                a.x, a.y = self.descarga[0] - 0.15 - 0.03 * len(self.descarregados()), self.descarga[1] + 0.05
 
     def descarregados(self):
         return [a.tag for a in self.artefatos if a.status == "descarregado"]

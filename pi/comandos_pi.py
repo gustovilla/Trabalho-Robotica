@@ -3,7 +3,7 @@
 O servidor da interface (interface/servidor.py --pi-ws ...) conecta aqui e manda, 20x por segundo,
 o estado inteiro do controle em JSON:
     {"vel": [linear, angular], "juntas": [base_deg, ombro_deg, cotovelo_deg], "garra": 0..100,
-     "ferramenta": "pinca_1"|"pinca_2"|"vassoura", "stop": false, "seq": n}
+     "pa": graus, "ferramenta": "pinca_1"|"pinca_2"|"vassoura", "stop": false, "seq": n}
 linear/angular em -1..1 (angular + = girar à esquerda, como no contrato). Também aceita
 {"tipo": "posicao?"}, que pergunta ao Arduino os ângulos atuais das juntas.
 Os ângulos são os dos próprios servos (0-180). O Arduino é quem sabe onde o braço está: ele informa
@@ -15,13 +15,16 @@ Protocolo serial com o Arduino (firmware arduino/rover_mega, 115200 baud, uma li
     S                           para os motores
     J <base> <ombro> <cotovelo> ângulos dos servos, 0-180 graus
     G <0..100>                  garra, 0 aberta / 100 fechada
+    P <graus>                   pá
     F <0|1|2>                   ferramenta montada: pinça 1, pinça 2, vassoura
     Q                           pergunta; respostas: JUNTAS <base> <ombro> <cotovelo>
                                                      GARRA <0..100> FERRAMENTA <0|1|2>
-    V 0                         mandado ao abrir a serial: sem "OK ..." a cada comando
+                                                     PA <graus>
+    V 0, R 200                  mandados ao abrir a serial: sem "OK ..." a cada comando e
+                                encoders 5x por segundo
 O Arduino também manda E <cont_esq> <cont_dir> <vel_esq> <vel_dir> (encoders), repassado no status.
 
-Segurança: se nenhum comando chegar por 0,5 s (ou o PC desconectar), manda S.
+Segurança: se nenhum comando chegar por 1 s (ou o PC desconectar), manda S.
 
 Uso no Pi (python3 do sistema; precisa de pyserial e websockets):
     python3 comandos_pi.py                       # Arduino em /dev/serial/by-id/* (o primeiro)
@@ -41,7 +44,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--porta", type=int, default=8765, help="porta do WebSocket")
 ap.add_argument("--serial", default="auto", help="porta serial do Arduino, 'auto' ou 'nenhuma'")
 ap.add_argument("--baud", type=int, default=115200)
-ap.add_argument("--timeout", type=float, default=0.5, help="segundos sem comando até parar os motores")
+ap.add_argument("--timeout", type=float, default=1.0, help="segundos sem comando até parar os motores")
 args = ap.parse_args()
 
 FERRAMENTAS = ["pinca_1", "pinca_2", "vassoura"]
@@ -62,6 +65,7 @@ class Arduino(threading.Thread):
         # o que o Arduino informou por último (repassado à ground station no status)
         self.juntas = None
         self.garra = None
+        self.pa = None
         self.encoders = None
 
     def _abrir(self):
@@ -78,12 +82,20 @@ class Arduino(threading.Thread):
         try:
             self.ser = serial.Serial(porta, self.baud, timeout=0.2)
             self.porta = porta
-            time.sleep(2)  # abrir a porta reinicia o Arduino
-            self.ser.write(b"V 0\n")  # sem "OK ..." a cada comando (chegam 20 por segundo)
+            # Abrir a porta reinicia o Arduino (às vezes com atraso, às vezes não): a configuração vai
+            # agora (vale se ele não reiniciou) e de novo a cada "Mega pronto" (ver run).
+            time.sleep(2.5)
+            self.configurar()
             print(f"serial: {porta} aberta", flush=True)
         except Exception as e:
             print(f"serial: não abriu {porta} ({e})", flush=True)
             self.ser = None
+
+    def configurar(self):
+        """Sem "OK ..." a cada comando (chegam 20 por segundo), encoders 5x por segundo e Q: onde o
+        braço, a garra e a pá estão (vai para o status). Mandado ao abrir e sempre que o Arduino reinicia."""
+        for linha in ("V 0", "R 200", "Q"):
+            self.enviar(linha)
 
     def enviar(self, linha):
         self.ultimo_tx = linha
@@ -129,6 +141,9 @@ class Arduino(threading.Thread):
                     if texto.startswith("GARRA") and len(partes) == 4:
                         self.garra = {"pct": int(partes[1]), "ferramenta": int(partes[3])}
                         continue
+                    if texto.startswith("PA ") and len(partes) == 2:
+                        self.pa = int(partes[1])
+                        continue
                     if texto.startswith("E ") and len(partes) == 5:  # encoders, chegam o tempo todo
                         self.encoders = [int(v) for v in partes[1:]]
                         continue
@@ -136,6 +151,8 @@ class Arduino(threading.Thread):
                     pass
                 if texto:
                     print(f"arduino: {texto}", flush=True)
+                if "Mega pronto" in texto:  # reiniciou (abertura da porta, queda de energia...)
+                    self.configurar()
 
     def perguntar_posicao(self, espera=1.0):
         while not self.respostas.empty():
@@ -157,7 +174,7 @@ class Estado:
     def __init__(self):
         self.ultimo_msg = 0.0
         self.parado = True
-        self.juntas = self.garra = self.ferramenta = None
+        self.juntas = self.garra = self.pa = self.ferramenta = None
 
     def aplicar(self, m):
         self.ultimo_msg = time.monotonic()
@@ -180,6 +197,11 @@ class Estado:
             if g != self.garra:
                 self.garra = g
                 arduino.enviar(f"G {g}")
+        if m.get("pa") is not None:
+            p = float(m["pa"])
+            if self.pa is None or abs(p - self.pa) > 0.5:
+                self.pa = p
+                arduino.enviar(f"P {p:.0f}")
         if m.get("ferramenta") in FERRAMENTAS and m["ferramenta"] != self.ferramenta:
             self.ferramenta = m["ferramenta"]
             arduino.enviar(f"F {FERRAMENTAS.index(self.ferramenta)}")
@@ -209,7 +231,8 @@ async def atender(ws):
             await ws.send(json.dumps({"tipo": "status", "serial": arduino.ser is not None,
                                       "porta": arduino.porta, "ultimo_tx": arduino.ultimo_tx,
                                       "parado": estado.parado, "juntas_arduino": arduino.juntas,
-                                      "garra_arduino": arduino.garra, "encoders": arduino.encoders}))
+                                      "garra_arduino": arduino.garra, "pa_arduino": arduino.pa,
+                                      "encoders": arduino.encoders}))
             await asyncio.sleep(1)
     tarefa = asyncio.create_task(status())
     try:
@@ -234,7 +257,7 @@ async def atender(ws):
 
 async def principal():
     asyncio.create_task(vigia())
-    async with serve(atender, "0.0.0.0", args.porta, ping_interval=1, ping_timeout=2):
+    async with serve(atender, "0.0.0.0", args.porta, ping_interval=2, ping_timeout=15):  # Wi-Fi fraco: tolera atrasos; a parada dos motores é o --timeout
         print(f"comandos: ws://0.0.0.0:{args.porta} -> serial {args.serial} (parada após {args.timeout} s sem comando)",
               flush=True)
         await asyncio.Future()

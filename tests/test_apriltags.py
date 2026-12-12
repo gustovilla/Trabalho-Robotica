@@ -44,3 +44,32 @@ def test_distancia_e_angulo(detector, x):
     assert abs(t.angulo_rad - math.atan2(x, 0.5)) < math.radians(1)
     if x:
         assert math.copysign(1, t.angulo_rad) == math.copysign(1, x)  # + = à direita
+
+
+def test_camera_girada_180_espelha_o_centro():
+    from visao.apriltags import intrinsecas_giradas
+
+    mtx = np.array([[495.7, 0, 339.7], [0, 496.5, 256.2], [0, 0, 1]])
+    dist = np.array([0.19, -0.32, 0.011, 0.014, 0.13])
+    m2, d2 = intrinsecas_giradas(mtx, dist, (640, 480), 180)
+    assert m2[0, 2] == pytest.approx(639 - 339.7) and m2[1, 2] == pytest.approx(479 - 256.2)
+    assert list(d2) == pytest.approx([0.19, -0.32, -0.011, -0.014, 0.13])
+    assert intrinsecas_giradas(mtx, dist, (640, 480), 0)[0] is mtx
+
+
+def test_tag_girada_180_mede_o_angulo_certo(tmp_path):
+    # imagem girada no Pi: a mesma cena projetada com as intrínsecas espelhadas
+    import json
+
+    from visao.apriltags import intrinsecas_giradas
+
+    c = json.loads((RAIZ / "visao" / "calibracao_camera.json").read_text(encoding="utf-8"))
+    c["dist"] = [0, 0, 0, 0, 0]
+    arq = tmp_path / "calib.json"
+    arq.write_text(json.dumps(c), encoding="utf-8")
+    k_girada, _ = intrinsecas_giradas(np.array(c["video"]["mtx"]), np.zeros(5), c["video"]["resolucao"], 180)
+    img = cena(k_girada, 0.04, 0.0, 0.6)  # tag bem à frente
+    certo = DetectorTags(tamanho_m=0.04, calibracao=arq, rotacao_deg=180).detectar(img)[0]
+    errado = DetectorTags(tamanho_m=0.04, calibracao=arq, rotacao_deg=0).detectar(img)[0]
+    assert abs(math.degrees(certo.angulo_rad)) < 0.5
+    assert abs(math.degrees(errado.angulo_rad)) > 3  # sem a correção, erra ~4°

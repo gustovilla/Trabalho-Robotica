@@ -1,8 +1,83 @@
 {
   "_comentario": "Números da autonomia (autonomia/fsm.py). Tudo aqui é PROVISÓRIO até os testes no robô real. Chaves que começam com _ são comentários e são ignoradas. Distâncias em metros, ângulos em graus, velocidades em m/s e rad/s.",
   "frequencia_hz": 20,
+  "camera": {
+    "_comentario": "rotação aplicada no Pi (camera_pi.py --rotacao, linha do robo.sh). A calibração (visao/calibracao_camera.json) foi feita com 0°: com 180° o centro óptico e a distorção tangencial são espelhados no código.",
+    "rotacao_deg": 180
+  },
+  "inicio": {
+    "_comentario": "Pose inicial do robô no referencial da arena (2 x 2 m): origem no canto onde o robô começa, x e y ao longo das duas paredes desse canto, yaw 0 = paralelo ao eixo x, 45 = apontando para o centro. A FSM estima a pose somando os comandos que manda (sem encoders ainda): serve para a varredura do canto e os pontos de observação, não para mirar nos objetos (isso é pela tag). raio_canto_m: perto assim de duas paredes, a varredura é só do arco voltado para o centro.",
+    "x_m": 0.25,
+    "y_m": 0.25,
+    "yaw_deg": 45,
+    "lado_arena_m": 2.0,
+    "raio_canto_m": 0.45
+  },
+  "seguir_tag": {
+    "_comentario": "Botão 'Seguir AprilTag' (modo Autônomo). Sem tag: busca (volta girando em passos; se nada, anda andar_s desviando dos artefatos que o YOLO vê perto — base da caixa abaixo de perto_base da altura da imagem e no centro). Com tag (nunca a de descarga): dois PIDs: pid_angulo no ângulo da tag (giro) e pid_distancia na distância que falta (avanço, até v_max_m_s); muito torto (ang_parar_avanco_deg) só alinha; para a dist_parada_m e fica parado até o operador passar para o Manual. pwm_min: força mínima de cada roda (fração de PWM) para vencer o atrito. id = número segue só essa tag. ang_morto_deg: com a tag quase de frente não gira (o vídeo chega atrasado; girar ali só faz zigue-zague). segurar_giro_s: sem imagem nova, mantém o giro só por esse tempo e depois segue reto até a próxima detecção.",
+    "dist_parada_m": 0.15,
+    "v_max_m_s": 0.1,
+    "w_max_rad_s": 0.6,
+    "ang_reto_deg": 3,
+    "carencia_s": 0.8,
+    "id": null,
+    "busca": {
+      "giro_frac": 0.8,
+      "girar_s": 0.2,
+      "parar_s": 0.5,
+      "passos_volta": 16,
+      "passos_parcial": 6,
+      "andar_s": 2.5,
+      "andar_frac": 0.9,
+      "curva_frac": 0.15,
+      "perto_base": 0.8,
+      "faixa_cx": 0.25,
+      "desvio_frac": 0.5
+    },
+    "ang_parar_avanco_deg": 30,
+    "pwm_min": 0.18,
+    "rampa_por_s": 2.0,
+    "retorno": {
+      "_comentario": "Botão 'Artefato coletado': passa para o Autônomo e leva o robô DEVAGAR até a tag de descarga (tags.id_descarga), com a mesma busca e o mesmo PID, mas com estes valores no lugar dos de cima. teto_*: fração máxima de PWM (abaixo do teto geral). rampa_por_s: quanto o comando pode mudar por segundo (arranca e freia suave, para o artefato não cair).",
+      "dist_parada_m": 0.25,
+      "v_max_m_s": 0.06,
+      "w_max_rad_s": 0.5,
+      "teto_linear": 0.22,
+      "teto_angular": 0.4,
+      "rampa_por_s": 0.5,
+      "busca": {
+        "giro_frac": 0.9,
+        "girar_s": 0.35,
+        "parar_s": 0.6,
+        "passos_volta": 14,
+        "passos_parcial": 5,
+        "andar_s": 2.0,
+        "andar_frac": 0.8,
+        "curva_frac": 0.1,
+        "perto_base": 0.8,
+        "faixa_cx": 0.25,
+        "desvio_frac": 0.4
+      }
+    },
+    "pid_angulo": {
+      "kp": 0.7,
+      "ki": 0.0,
+      "kd": 0.08,
+      "i_max": 0.3,
+      "d_alpha": 0.4
+    },
+    "pid_distancia": {
+      "kp": 0.5,
+      "ki": 0.05,
+      "kd": 0.05,
+      "i_max": 0.3,
+      "d_alpha": 0.4
+    },
+    "ang_morto_deg": 4,
+    "segurar_giro_s": 0.3
+  },
   "tags": {
-    "_comentario": "AprilTags da arena. id_descarga: A CONFIRMAR COM O PROFESSOR. tamanho_m = lado do quadrado preto da tag (o código da aula usava 0,04).",
+    "_comentario": "AprilTags da arena. id_descarga = tag da base de depósito dos artefatos (ID 0, confirmado em 11/12/2026). tamanho_m = lado do quadrado preto da tag (o código da aula usava 0,04).",
     "familia": "tag25h9",
     "tamanho_m": 0.04,
     "id_descarga": 0,
@@ -12,14 +87,39 @@
     "_comentario": "dist_parada: onde o robô para diante do artefato (pose da tag, medida a partir da câmera). dist_padrao: distância suposta para uma tag nunca vista, na nota do alvo.",
     "dist_parada_m": 0.18,
     "tolerancia_parada_m": 0.03,
-    "dist_busca_artefato_m": 0.50,
+    "dist_busca_artefato_m": 0.5,
     "dist_descarga_m": 0.25,
     "dist_padrao_m": 1.0
   },
   "busca": {
-    "_comentario": "Gira uma volta (volta_deg) anotando as tags; só depois escolhe o alvo. andar_se_nada_visto = plano B (anda trecho_m e gira de novo).",
+    "_comentario": "Gira uma volta (volta_deg) anotando as tags; só depois escolhe o alvo. Num canto, varre só arco_canto_deg centrado na direção do centro da arena. andar_se_nada_visto = plano B: vai ao próximo ponto de observação (x, y no referencial do inicio), desviando das tags à frente, e gira de novo lá. Sem pontos_observacao, anda trecho_m reto.",
     "giro_rad_s": 0.8,
     "volta_deg": 360,
+    "arco_canto_deg": 120,
+    "pontos_observacao": [
+      [
+        1.0,
+        1.0
+      ],
+      [
+        1.45,
+        0.55
+      ],
+      [
+        0.55,
+        1.45
+      ],
+      [
+        1.45,
+        1.45
+      ],
+      [
+        0.55,
+        0.55
+      ]
+    ],
+    "chegou_m": 0.12,
+    "tempo_max_reposicionar_s": 20,
     "andar_se_nada_visto": true,
     "trecho_m": 0.4,
     "v_trecho_m_s": 0.12,
@@ -61,7 +161,11 @@
     "n_quadros": 5,
     "conf_min": 0.6,
     "ang_max_deg": 20,
-    "tempo_max_s": 4.0
+    "tempo_max_s": 4.0,
+    "_assoc": "Classe de cada tag sem manifest: uma detecção do YOLO (conf >= conf_min) a menos de ang_assoc_deg de UMA só tag a até dist_assoc_m vota nela; vale a classe com n_assoc votos ou mais. O manifest do arena/state, se houver, tem prioridade.",
+    "ang_assoc_deg": 8,
+    "dist_assoc_m": 1.0,
+    "n_assoc": 3
   },
   "pontos": {
     "_comentario": "PROVISÓRIO até sair o config/pontuacao.json (hoje = tabela PONTOS do servidor.py).",
@@ -74,6 +178,11 @@
   },
   "pontos_padrao": 4,
   "custo_m": 2.0,
+  "bloqueio": {
+    "_comentario": "Na escolha do alvo: cada outra tag vista a menos de corredor_m da linha reta até o alvo (entre o robô e ele) tira custo pontos da nota. Prefere o alvo com caminho livre; o desvio na NAVEGACAO continua.",
+    "corredor_m": 0.18,
+    "custo": 2.5
+  },
   "comando": {
     "_comentario": "linear/angular 1.0 do comando ao Pi correspondem a estas velocidades (as mesmas do mapa simulado, config/controle.json). A medir no robô real.",
     "v_max_m_s": 0.3,

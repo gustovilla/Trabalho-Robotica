@@ -97,12 +97,19 @@ class FonteVideo(threading.Thread):
 
     def info(self):
         return {"id": self.id_fonte, "nome": self.nome, "fonte": self.fonte, "status": self.status,
-                "fps": round(self.fps, 1), "resolucao": self.resolucao}
+                "fps": round(self.fps, 1), "resolucao": self.resolucao, "girar": self.girar}
+
+    girar = False  # girar 180° no PC (câmera montada de cabeça para baixo); vale para YOLO e fotos do vídeo
 
     def publicar(self, frame):
+        if self.girar:
+            frame = cv.rotate(frame, cv.ROTATE_180)
         # as caixas do YOLO vão só na imagem do navegador; o quadro original (fotos, detector) fica limpo
         detector = getattr(self, "detector", None)
         visivel = detector.desenhar(frame) if detector is not None else frame
+        tags = getattr(self, "tags", None)
+        if tags is not None:
+            visivel = tags.desenhar(visivel)
         ok, buf = cv.imencode(".jpg", visivel, [cv.IMWRITE_JPEG_QUALITY, args.qualidade])
         if not ok:
             return
@@ -285,6 +292,15 @@ class FonteVideo(threading.Thread):
 
 
 # ----------------------------------------------------------------------- reconhecimento (YOLO)
+AUTONOMIA_CFG = json.loads((Path(__file__).resolve().parent.parent / "config" / "autonomia.json").read_text(encoding="utf-8"))
+CAMERA_ROTACAO = AUTONOMIA_CFG.get("camera", {}).get("rotacao_deg", 0)  # a do camera_pi.py --rotacao, no Pi
+
+
+def rotacao_efetiva(fonte):
+    """Rotação da imagem deste vídeo em relação à da calibração: a do Pi + o ⟳ (girar no PC)."""
+    return (CAMERA_ROTACAO + (180 if getattr(fonte, "girar", False) else 0)) % 360
+
+
 PONTOS = {"anel_com_base": 3, "corpo_estreitado": 4, "anel_haste_base": 5,
           "pino_haste_base": 6, "placa_oval_furada": 8, "icosaedro_d20": 4}  # tabela das regras (icosaedro: 4 cada)
 CORES = {"anel_com_base": (255, 170, 60), "corpo_estreitado": (60, 200, 255), "anel_haste_base": (255, 90, 200),
@@ -305,8 +321,14 @@ class Detector(threading.Thread):
 
         self.fonte = fonte
         self.modelo_nome = Path(pesos).name
+        self.modelo_caminho = str(pesos)
         self.modelo = YOLO(pesos)
         self.modelo.predict(np.zeros((480, 640, 3), np.uint8), imgsz=args.yolo_imgsz, verbose=False)  # aquecimento
+        # pesos que dá para escolher na interface sem reiniciar: pesos/*.pt e os .pt da raiz do projeto
+        raiz = Path(__file__).resolve().parent.parent
+        self.modelos = sorted(str(p.relative_to(raiz)).replace("\\", "/")
+                              for p in [*raiz.glob("pesos/*.pt"), *raiz.glob("*.pt")])
+        self.raiz = raiz
         self.mostrar = True
         self.conf = args.yolo_conf
         self.trava = threading.Lock()
@@ -318,12 +340,29 @@ class Detector(threading.Thread):
         except (OSError, KeyError, ValueError):
             print("YOLO: sem calibração; ângulo dos artefatos não será calculado")
 
+    def trocar_modelo(self, relativo):
+        """Carrega outro peso (um de self.modelos) e passa a usá-lo no próximo quadro."""
+        from ultralytics import YOLO
+
+        if relativo not in self.modelos:
+            return False
+        modelo = YOLO(str(self.raiz / relativo))
+        modelo.predict(np.zeros((480, 640, 3), np.uint8), imgsz=args.yolo_imgsz, verbose=False)  # aquecimento
+        with self.trava:
+            self.modelo, self.modelo_nome, self.modelo_caminho = modelo, Path(relativo).name, relativo
+            self.resultado = {"dets": [], "t": 0.0, "ms": 0.0, "fps": 0.0, "seq": self.resultado["seq"]}
+        print(f"YOLO: modelo trocado para {relativo} (classes: {', '.join(modelo.names.values())})", flush=True)
+        return True
+
     def angulo(self, u, largura):
         # ângulo horizontal do artefato em relação ao eixo da câmera (positivo = à direita)
         if self.calib is None:
             return None
         escala = largura / self.calib["res"][0]
-        return round(math.degrees(math.atan((u - self.calib["cx"] * escala) / (self.calib["fx"] * escala))), 1)
+        cx = self.calib["cx"]
+        if rotacao_efetiva(self.fonte) == 180:  # imagem girada: o centro óptico da calibração espelha
+            cx = self.calib["res"][0] - 1 - cx
+        return round(math.degrees(math.atan((u - cx * escala) / (self.calib["fx"] * escala))), 1)
 
     def run(self):
         visto, t_ant, n = -1, time.monotonic(), 0
@@ -335,16 +374,18 @@ class Detector(threading.Thread):
                 time.sleep(0.2)
                 continue
             t0 = time.perf_counter()
-            r = self.modelo.predict(frame, imgsz=args.yolo_imgsz, conf=self.conf, verbose=False)[0]
+            modelo = self.modelo  # pode ser trocado pela interface no meio do ciclo
+            r = modelo.predict(frame, imgsz=args.yolo_imgsz, conf=self.conf, verbose=False)[0]
             ms = (time.perf_counter() - t0) * 1000
             h, w = frame.shape[:2]
             dets = []
             for c, p, (x1, y1, x2, y2) in zip(r.boxes.cls.tolist(), r.boxes.conf.tolist(), r.boxes.xyxy.tolist()):
-                classe = self.modelo.names[int(c)]
+                classe = modelo.names[int(c)]
                 dets.append({"classe": classe, "conf": round(p, 2), "pontos": PONTOS.get(classe),
                              "caixa": [int(x1), int(y1), int(x2), int(y2)],
                              "cx": round((x1 + x2) / 2 / w, 3), "cy": round((y1 + y2) / 2 / h, 3),
-                             "larg": round((x2 - x1) / w, 3), "ang_deg": self.angulo((x1 + x2) / 2, w)})
+                             "larg": round((x2 - x1) / w, 3), "base": round(y2 / h, 3),
+                             "ang_deg": self.angulo((x1 + x2) / 2, w)})
             dets.sort(key=lambda d: -d["conf"])
             n += 1
             agora = time.monotonic()
@@ -381,7 +422,8 @@ class Detector(threading.Thread):
     def info(self):
         with self.trava:
             r = dict(self.resultado)
-        return {"modelo": self.modelo_nome, "video": self.fonte.id_fonte, "mostrar": self.mostrar,
+        return {"modelo": self.modelo_nome, "modelo_caminho": self.modelo_caminho, "modelos": self.modelos,
+                "video": self.fonte.id_fonte, "mostrar": self.mostrar,
                 "conf_min": self.conf, "ms": r["ms"], "fps": r["fps"],
                 "idade_ms": round((time.time() - r["t"]) * 1000) if r["t"] else None,
                 "dets": [{k: v for k, v in d.items() if k != "caixa"} for d in r["dets"]]}
@@ -472,6 +514,47 @@ class EnvioJuiz:
 
 
 envio_juiz = None  # criado só depois que a porta HTTP for reservada (ver __main__)
+
+
+class TelemetriaJuiz(threading.Thread):
+    """Mantém o professor informado do modo e do estado do robô (contrato §3: rover/<id>/mode e /state,
+    retidos), sem a FSM (--autonomia). O modo vem dos botões da interface; o estado, do Seguir AprilTag:
+      Autônomo sem tag à vista -> BUSCA · indo a uma tag -> NAVEGACAO · parou diante dela -> ARTEFATO_ENCONTRADO
+      Manual depois de achar um artefato -> COLETA (até o "Artefato coletado") · resto -> IDLE
+    Só publica quando muda (e de novo a cada reconexão, pelo próprio cliente)."""
+
+    daemon = True
+
+    def __init__(self, cliente):
+        super().__init__(name="telemetria-juiz")
+        self.cliente = cliente
+        self.estado = "IDLE"
+
+    def _calcular(self):
+        with simulador.trava:
+            modo = simulador.modo
+        s = seguidor
+        if modo == "AUTONOMO":
+            if s is None or not s.seguir:
+                return "AUTONOMO", "IDLE"
+            if s.chegou:
+                return "AUTONOMO", "IDLE" if s.retorno else "ARTEFATO_ENCONTRADO"
+            return "AUTONOMO", "NAVEGACAO" if s.alvo is not None else "BUSCA"
+        if s is not None and s.retorno:  # "Artefato coletado" já apertado: a coleta acabou
+            return "MANUAL", "IDLE"
+        if self.estado in ("ARTEFATO_ENCONTRADO", "COLETA"):
+            return "MANUAL", "COLETA"
+        return "MANUAL", "IDLE"
+
+    def run(self):
+        while True:
+            try:
+                modo, self.estado = self._calcular()
+                self.cliente.publicar_modo(modo)
+                self.cliente.publicar_estado(self.estado)
+            except Exception as e:
+                print(f"telemetria: erro ({e!r})", flush=True)
+            time.sleep(0.5)
 
 
 class PublicadorVideo(threading.Thread):
@@ -573,12 +656,20 @@ class LigacaoPi(threading.Thread):
             return None, "sem comando do navegador"
         if c.get("stop"):
             return {"stop": True}, "parada pedida no controle"
-        return {k: c.get(k) for k in ("vel", "juntas", "garra", "ferramenta")} | {"stop": False}, None
+        m = {k: c.get(k) for k in ("vel", "juntas", "garra", "pa", "ferramenta")} | {"stop": False}
+        if m["vel"]:  # teto de velocidade das rodas (config velocidade_max), para controle e autonomia
+            vmax = CONTROLE_CFG.get("velocidade_max", {}).get("autonomo" if c.get("auto") else "manual", {})
+            tetos = (vmax.get("linear", 1.0), vmax.get("angular", 1.0))
+            if c.get("auto"):  # autônomo: o comando já vem na escala certa; só não passa do teto
+                m["vel"] = [round(max(-t, min(t, float(v))), 3) for v, t in zip(m["vel"], tetos)]
+            else:  # manual: o gatilho no fundo vira o teto
+                m["vel"] = [round(max(-1.0, min(1.0, float(v))) * t, 3) for v, t in zip(m["vel"], tetos)]
+        return m, None
 
     async def _sessao(self):
         from websockets.asyncio.client import connect
 
-        async with connect(self.url, open_timeout=3, ping_interval=1, ping_timeout=2) as ws:
+        async with connect(self.url, open_timeout=5, ping_interval=2, ping_timeout=15) as ws:  # Wi-Fi do Pi fraco: não derruba por atraso
             self.conectado = True
             print(f"controle: conectado ao Pi em {self.url}", flush=True)
             await ws.send(json.dumps({"tipo": "posicao?"}))
@@ -632,6 +723,7 @@ for i, item in enumerate(args.video or ["Câmera frontal (teste)=teste", "Câmer
         nome, fonte = f"Vídeo {i + 1}", nome
     fontes[str(i)] = FonteVideo(str(i), nome.strip(), fonte.strip())
 detector = None
+seguidor = None  # SeguidorTags (AprilTags + botão Seguir); criado mais abaixo, sem --autonomia
 if args.yolo:
     if args.yolo_video not in fontes:
         raise SystemExit(f"--yolo-video {args.yolo_video}: não existe (vídeos: {', '.join(fontes)})")
@@ -683,6 +775,8 @@ class Simulador(threading.Thread):
             with self.trava:
                 if self.estop:
                     self.estado, v, w = "SAFE_STOP", 0.0, 0.0
+                elif self.modo == "AUTONOMO" and seguidor is not None and seguidor.ativo:
+                    self.estado, (v, w) = "SEGUIR_TAG", seguidor.cmd  # o mapa anda com o que vai ao Pi
                 elif self.modo == "AUTONOMO":
                     fase = int(t / 6) % 3
                     self.estado = ("SEARCH", "ALIGN", "APPROACH")[fase]
@@ -784,7 +878,7 @@ class Autonomia(threading.Thread):
 
             ct = self.cfg["tags"]
             self.tags = DetectorTags(tamanho_m=ct["tamanho_m"], familia=ct["familia"], calibracao=args.calibracao,
-                                     margem_min=ct["margem_decisao_min"])
+                                     margem_min=ct["margem_decisao_min"])  # rotação: a cada quadro
             if args.yolo_video not in fontes:
                 raise SystemExit(f"--autonomia real: vídeo {args.yolo_video} não existe")
             self.fonte = fontes[args.yolo_video]
@@ -821,7 +915,7 @@ class Autonomia(threading.Thread):
             frame, n = self.fonte.frame, self.fonte.quadro_n
         if frame is not None and n != self.visto and self.fonte.status.startswith("ao vivo"):
             self.visto = n
-            self.tags_ultimas = self.tags.detectar(frame)
+            self.tags_ultimas = self.tags.detectar(frame, rotacao_deg=rotacao_efetiva(self.fonte))
         artefatos = []
         if detector is not None:
             with detector.trava:
@@ -858,7 +952,7 @@ class Autonomia(threading.Thread):
             c = self.cfg["comando"]
             lin = max(-1.0, min(1.0, s.vel[0] / c["v_max_m_s"]))
             ang = max(-1.0, min(1.0, s.vel[1] / c["w_max_rad_s"]))
-            ligacao_pi.receber({"vel": [round(lin, 3), round(ang, 3)], "juntas": self.juntas_auto,
+            ligacao_pi.receber({"auto": True, "vel": [round(lin, 3), round(ang, 3)], "juntas": self.juntas_auto,
                                 "garra": None, "ferramenta": None, "stop": False})
         if envio_juiz is not None:
             envio_juiz.cliente.publicar_estado(s.estado)
@@ -913,11 +1007,243 @@ class Autonomia(threading.Thread):
             "concluidos": sorted(m.concluidos), "falhas": m.falhas,
             "historico": [{"t": h[0], "estado": h[1], "sub": h[2], "motivo": h[3]} for h in m.historico[-6:]],
             "mundo": self.mundo.estado() if self.mundo is not None else None,
+            "pose_estimada": {"x_m": round(m.pose[0], 3), "y_m": round(m.pose[1], 3),
+                              "yaw_deg": round(math.degrees(m.pose[2]), 1)},
+            "classes_yolo": m.classes_vistas(),
+            "ponto_observacao": m.obs_alvo,
         }
 
 
 if args.autonomia:
     autonomia = Autonomia(args.autonomia)  # inicia no __main__, depois do envio ao juiz
+    if autonomia.tags is not None:
+        autonomia.fonte.tags = autonomia.tags  # contornos das tags no vídeo do navegador
+
+
+# ------------------------------------------------------------- AprilTags e botão "Seguir AprilTag"
+class SeguidorTags(threading.Thread):
+    """Detecta as AprilTags em cada quadro novo do vídeo --yolo-video (contornos no vídeo e lista na
+    interface). Com o botão 'Seguir AprilTag' ligado e o modo em Autônomo, manda ao Pi (pela
+    LigacaoPi) a velocidade de autonomia/comportamentos.seguir_tag: tag à direita -> vira à direita,
+    à esquerda -> vira à esquerda, de frente -> anda reto até dist_parada_m. Sem a tag, para.
+    Enquanto segue, o joystick não move o robô (POST /api/controle é ignorado), como na autonomia.
+    """
+
+    def __init__(self, fonte):
+        super().__init__(daemon=True)
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from autonomia.comportamentos import PID, Busca, aproximar_pid, forca_rodas
+        from visao.apriltags import DetectorTags
+
+        self.cfg = AUTONOMIA_CFG
+        ct = self.cfg["tags"]
+        self.det = DetectorTags(tamanho_m=ct["tamanho_m"], familia=ct["familia"], calibracao=args.calibracao,
+                                margem_min=ct["margem_decisao_min"])
+        self.aproximar_pid, self.forca_rodas = aproximar_pid, forca_rodas
+        cs = self.cfg["seguir_tag"]
+        self.pid_ang = PID(**cs["pid_angulo"])
+        self.pid_dist = PID(**cs["pid_distancia"])
+        self.busca = Busca(cs["busca"])
+        self.busca_ret = Busca(cs["retorno"]["busca"])
+        self.retorno = False  # botão "Artefato coletado": indo à base de descarga
+        self.saida = (0.0, 0.0)  # último comando mandado (para a rampa)
+        self.t_saida = None
+        self.t_pid = None  # instante da detecção usada no último passo do PID
+        self.w_pid = 0.0  # giro do PID mantido entre detecções (o controle roda a 20 Hz)
+        self.fonte = fonte
+        fonte.tags = self.det  # publicar() desenha os contornos
+        self.trava = threading.Lock()
+        self.tags, self.t_tags, self.ms, self.fps = [], 0.0, 0.0, 0.0
+        self.seguir = False  # botão da interface
+        self.cmd = (0.0, 0.0)  # m/s, rad/s (o que vai ao Pi, antes de normalizar)
+        self.alvo, self.motivo, self.ativo = None, "desligado", False
+        self.cmd_pi = (0.0, 0.0)  # frações de PWM que vão ao Pi (linear, angular)
+        self.chegou = False  # parou diante do alvo: fica parado até sair do Autônomo / desligar
+        self.lado = 1.0  # lado da procura: +1 esquerda, -1 direita (para onde a tag sumiu)
+        self.ultima_dist = None
+        self.t_sem_tag = None  # quando o alvo sumiu (início da procura)
+
+    def ligar(self, seguir):
+        with self.trava:
+            self.seguir = bool(seguir)
+        self._zerar()
+
+    def voltar_base(self):
+        """Botão 'Artefato coletado': liga o seguidor em modo retorno (o chamador passa para o Autônomo)."""
+        with self.trava:
+            self.seguir, self.retorno = True, True
+        self._zerar()
+
+    def _zerar(self):
+        self.chegou, self.alvo, self.ultima_dist, self.t_sem_tag = False, None, None, None
+        self.pid_ang.zerar()
+        self.pid_dist.zerar()
+        self.busca.zerar()
+        self.busca_ret.zerar()
+        self.t_pid, self.w_pid = None, 0.0
+
+    def _obstaculos(self):
+        """Artefatos que o YOLO vê agora: [(cx 0..1, base 0..1)] (base = onde a caixa encosta no chão)."""
+        if detector is None:
+            return []
+        with detector.trava:
+            r = detector.resultado
+        if not r["t"] or time.time() - r["t"] > 1.0:
+            return []
+        return [(d["cx"], d.get("base", d["cy"])) for d in r["dets"]]
+
+    def controla(self):
+        """True quando o seguidor está mandando nas rodas (o joystick fica de fora)."""
+        return self.ativo
+
+    def _detectar(self, visto):
+        with self.fonte.novo:
+            frame, n = self.fonte.frame, self.fonte.quadro_n
+        if frame is None or n == visto or not self.fonte.status.startswith("ao vivo"):
+            return visto
+        t0 = time.perf_counter()
+        tags = self.det.detectar(frame, rotacao_deg=rotacao_efetiva(self.fonte))
+        ms = (time.perf_counter() - t0) * 1000
+        agora = time.monotonic()
+        with self.trava:
+            if self.t_tags:
+                self.fps = 0.8 * self.fps + 0.2 / max(1e-3, agora - self.t_tags) if self.fps else 1 / max(1e-3, agora - self.t_tags)
+            self.tags, self.t_tags, self.ms = tags, agora, ms
+        return n
+
+    def _controlar(self):
+        cs = self.cfg["seguir_tag"]
+        with simulador.trava:
+            autonomo, estop = simulador.modo == "AUTONOMO", simulador.estop
+        with self.trava:
+            seguir, tags, idade = self.seguir, list(self.tags), time.monotonic() - self.t_tags
+        if not seguir:
+            self.retorno = False
+            self._zerar()
+            return None, "desligado"
+        if estop:
+            return None, "parada de emergência"
+        if not autonomo:
+            if self.retorno and self.chegou:
+                self.retorno = False  # descarregou: no próximo Autônomo volta a procurar artefatos
+            self._zerar()  # na próxima entrada no Autônomo, procura de novo
+            return None, "esperando o modo Autônomo" + (" (volta à base pendente)" if self.retorno else "")
+        tetos = CONTROLE_CFG.get("velocidade_max", {}).get("autonomo", {})
+        teto_lin, teto_ang = tetos.get("linear", 0.3), tetos.get("angular", 0.3)
+        retorno = self.retorno
+        if retorno:  # mais devagar: os valores do retorno substituem os de cima
+            r = cs["retorno"]
+            cs = {**cs, **{k: v for k, v in r.items() if k not in ("busca", "teto_linear", "teto_angular")}}
+            teto_lin, teto_ang = min(teto_lin, r["teto_linear"]), min(teto_ang, r["teto_angular"])
+        busca = self.busca_ret if retorno else self.busca
+
+        def rodas(lin_n, ang_n):
+            return self.forca_rodas(lin_n, ang_n, teto_lin, teto_ang, cs["pwm_min"])
+
+        descarga = self.cfg["tags"]["id_descarga"]
+        if self.chegou:
+            if retorno:
+                return (0.0, 0.0), f"chegou à base de descarga (tag {descarga}): passe para o Manual para descarregar"
+            return (0.0, 0.0), f"chegou à tag {self.alvo}: passe para o Manual para coletar"
+        if retorno:
+            vistas = [t for t in tags if t.id == descarga] if idade <= cs["carencia_s"] else []
+        else:
+            vistas = [t for t in tags if (t.id == cs["id"] if cs["id"] is not None else t.id != descarga)] \
+                if idade <= cs["carencia_s"] else []
+        # fica no mesmo alvo enquanto ele aparece; senão, a mais próxima
+        t = next((x for x in vistas if x.id == self.alvo), None) or (min(vistas, key=lambda x: x.dist_m) if vistas else None)
+        agora = time.monotonic()
+        if t is None:
+            # sumiu bem perto (a câmera perde a tag embaixo do braço): considera que chegou
+            if self.alvo is not None and self.ultima_dist is not None and self.ultima_dist <= cs["dist_parada_m"] + 0.15:
+                self.chegou = True
+                return (0.0, 0.0), f"chegou à tag {self.alvo} (saiu da vista de perto): passe para o Manual"
+            self.pid_ang.zerar()
+            self.pid_dist.zerar()
+            self.t_pid, self.w_pid = None, 0.0
+            lin_n, ang_n, motivo = busca.passo(agora, self.lado, self._obstaculos())
+            return rodas(lin_n, ang_n), ("voltando à base · " if retorno else "") + motivo
+        busca.zerar()  # se perder a tag de novo, a busca recomeça pela volta girando
+        if t.id != self.alvo:
+            self.pid_ang.zerar()
+            self.pid_dist.zerar()
+            self.t_pid = None
+        self.alvo, self.ultima_dist = t.id, t.dist_m
+        self.lado = 1.0 if t.angulo_rad < 0 else -1.0  # se sumir, procura para o lado onde estava
+        with self.trava:
+            t_det = self.t_tags
+        if t_det != self.t_pid:  # detecção nova: um passo do PID (entre detecções, mantém o giro)
+            dt = t_det - self.t_pid if self.t_pid is not None else 0.0
+            v, self.w_pid, chegou = self.aproximar_pid(t, self.pid_ang, self.pid_dist, cs, dt)
+            self.t_pid, self.v_pid = t_det, v
+            if chegou:
+                self.chegou = True
+                if retorno:
+                    return (0.0, 0.0), f"chegou à base de descarga ({t.dist_m * 100:.0f} cm): passe para o Manual para descarregar"
+                return (0.0, 0.0), f"chegou à tag {t.id} ({t.dist_m * 100:.0f} cm): passe para o Manual para coletar"
+        v, w = getattr(self, "v_pid", 0.0), self.w_pid
+        if t_det is not None and time.monotonic() - t_det > cs.get("segurar_giro_s", 1.0):
+            w = 0.0  # sem imagem nova: não continua girando "no escuro" (passaria da tag)
+        ang = math.degrees(t.angulo_rad)
+        motivo = (f"voltando à base (tag {t.id})" if retorno else f"indo à tag {t.id}") + \
+            f": {t.dist_m * 100:.0f} cm, {abs(ang):.0f}° à {'direita' if ang > 0 else 'esquerda'}"
+        return rodas(v / cs["v_max_m_s"], w / cs["w_max_rad_s"]), motivo
+
+    def run(self):
+        visto, periodo = -1, 1 / self.cfg["frequencia_hz"]
+        while True:
+            t0 = time.monotonic()
+            try:
+                visto = self._detectar(visto)
+                cmd, motivo = self._controlar()
+                era_ativo = self.ativo
+                self.ativo, self.motivo = cmd is not None, motivo
+                agora = time.monotonic()
+                if cmd is not None:  # rampa: o comando muda devagar (arranca e freia suave)
+                    cs = self.cfg["seguir_tag"]
+                    taxa = cs["retorno"]["rampa_por_s"] if self.retorno else cs["rampa_por_s"]
+                    dt = min(0.2, agora - self.t_saida) if self.t_saida is not None else 0.0
+                    passo = taxa * dt
+                    cmd = tuple(a + max(-passo, min(passo, b - a)) for a, b in zip(self.saida, cmd))
+                    self.saida, self.t_saida = cmd, agora
+                else:
+                    self.saida, self.t_saida = (0.0, 0.0), None  # parada/desligado: na hora
+                self.cmd = self.cmd_pi = cmd or (0.0, 0.0)  # já em frações de PWM
+                if cmd is None:
+                    self.alvo = None
+                if ligacao_pi is not None and (cmd is not None or era_ativo):
+                    lin, ang = self.cmd_pi
+                    # ao desligar, um último comando parado (o navegador volta a mandar em seguida)
+                    ligacao_pi.receber({"auto": True, "vel": [round(lin, 3), round(ang, 3)], "juntas": None,
+                                        "garra": None, "ferramenta": None, "stop": False})
+            except Exception as e:  # um erro num quadro não pode matar a thread (o Pi para sozinho)
+                print(f"apriltags: erro ({e!r})", flush=True)
+            time.sleep(max(0.005, periodo / 2 - (time.monotonic() - t0)))
+
+    def info(self):
+        with self.trava:
+            tags, idade = list(self.tags), time.monotonic() - self.t_tags
+            ms, fps, seguir = self.ms, self.fps, self.seguir
+        c = self.cfg["comando"]
+        return {
+            "tags": [{"id": t.id, "dist_m": round(t.dist_m, 3), "ang_deg": round(math.degrees(t.angulo_rad), 1)}
+                     for t in sorted(tags, key=lambda t: t.dist_m)] if idade < 0.5 else [],
+            "ms": round(ms, 1), "fps": round(fps, 1) if idade < 1.0 else 0.0,
+            "seguir": seguir, "ativo": self.ativo, "alvo": self.alvo, "motivo": self.motivo, "retorno": self.retorno,
+            "cmd": [round(self.cmd[0], 3), round(self.cmd[1], 3)],
+            "cmd_pi": [round(self.cmd_pi[0], 2), round(self.cmd_pi[1], 2)],
+            "familia": self.cfg["tags"]["familia"], "rotacao": rotacao_efetiva(self.fonte),
+            "pi": ligacao_pi is not None and ligacao_pi.conectado,
+        }
+
+
+if autonomia is None and args.yolo_video in fontes:
+    try:
+        seguidor = SeguidorTags(fontes[args.yolo_video])  # inicia no __main__
+    except (ImportError, OSError, KeyError) as e:
+        print(f"apriltags: desligado ({e!r})", flush=True)
 
 # ------------------------------------------------------------- TESTE: Arduino direto pela USB
 ponte = None
@@ -995,6 +1321,9 @@ def ajustar_visao(c):
             return {"ok": True}
         enviado = envio_juiz.enviar_manual(str(c["enviar"]), float(c.get("conf", 0)))
         return {"ok": enviado, "erro": None if enviado else "já enviado, sem nome no contrato ou desconectado"}
+    if "modelo" in c:
+        if not detector.trocar_modelo(str(c["modelo"])):
+            return {"ok": False, "erro": f"modelo {c['modelo']} não está em pesos/ nem na raiz"}
     if "mostrar" in c:
         detector.mostrar = bool(c["mostrar"])
     if "conf" in c:
@@ -1129,6 +1458,25 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError):
             return self.enviar_json({"ok": False, "erro": "JSON inválido"}, 400)
         if self.path == "/api/visao":
+            if "girar_video" in c:  # {"girar_video": id}: alterna o giro de 180° desse vídeo
+                fonte = fontes.get(str(c["girar_video"]))
+                if fonte is None:
+                    return self.enviar_json({"ok": False, "erro": "vídeo inexistente"})
+                fonte.girar = not fonte.girar
+                return self.enviar_json({"ok": True, "girar": fonte.girar})
+            if c.get("coletado"):  # botão "Artefato coletado": Autônomo + ir devagar até a base de descarga
+                if seguidor is None:
+                    return self.enviar_json({"ok": False, "erro": "AprilTags desligadas"})
+                if simulador.estop:
+                    return self.enviar_json({"ok": False, "erro": "libere a parada de emergência antes"})
+                seguidor.voltar_base()
+                tratar_comando({"tipo": "modo", "modo": "AUTONOMO"})
+                return self.enviar_json({"ok": True, "retorno": True})
+            if "seguir_tag" in c:  # {"seguir_tag": true/false}: botão "Seguir AprilTag"
+                if seguidor is None:
+                    return self.enviar_json({"ok": False, "erro": "AprilTags desligadas (com --autonomia, quem segue é a FSM)"})
+                seguidor.ligar(c["seguir_tag"])
+                return self.enviar_json({"ok": True, "seguir": seguidor.seguir})
             return self.enviar_json(ajustar_visao(c))
         if self.path == "/api/controle":
             if c.get("evento") == "y":  # Y: encerra a coleta / a descarga (autonomia)
@@ -1136,6 +1484,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.enviar_json({"ok": False, "erro": "servidor iniciado sem --autonomia"})
                 autonomia.apertar_y()
                 return self.enviar_json({"ok": True})
+            if seguidor is not None and seguidor.controla():
+                return self.enviar_json({"ok": True, "ignorado": "seguindo a AprilTag: o joystick não move o robô"})
             if autonomia is not None and not autonomia.aceita_joystick():
                 # exclusividade: em AUTONOMO só a FSM manda nas rodas (o B vai por /api/comando)
                 return self.enviar_json({"ok": True, "ignorado": "autônomo: o joystick não move o robô"})
@@ -1191,6 +1541,7 @@ class Handler(BaseHTTPRequestHandler):
                 d["controle"] = ligacao_pi.info() if ligacao_pi is not None else None
                 if autonomia is not None:
                     d["autonomia"] = autonomia.info()
+                d["apriltags"] = seguidor.info() if seguidor is not None else None
                 self.wfile.write(f"data: {json.dumps(d, ensure_ascii=False)}\n\n".encode())
                 self.wfile.flush()
                 time.sleep(0.1)
@@ -1206,9 +1557,16 @@ if __name__ == "__main__":
     if args.competicao:
         envio_juiz = EnvioJuiz(args.competicao, args.equipe)
         print(f"juiz: detecções para {args.competicao} ({'automático' if args.envio_auto else 'só pelo botão Enviar'})")
+        if args.autonomia is None:  # com a FSM, é ela quem publica modo e estado
+            TelemetriaJuiz(envio_juiz.cliente).start()
+            print("juiz: modo e estado do robô -> rover/" + args.equipe + "/mode e /state")
     if ligacao_pi is not None:
         ligacao_pi.start()
         print(f"controle de Xbox -> Pi em {ligacao_pi.url}")
+    if seguidor is not None:
+        seguidor.start()
+        print(f"AprilTags ({AUTONOMIA_CFG['tags']['familia']}) no vídeo {args.yolo_video}; rotação da câmera "
+              f"{CAMERA_ROTACAO}° · botão 'Seguir AprilTag' age no modo Autônomo", flush=True)
     if autonomia is not None:
         autonomia.start()
         print(f"autonomia: {args.autonomia} · Menu (ou o botão Autônomo) inicia · Y encerra coleta/descarga"

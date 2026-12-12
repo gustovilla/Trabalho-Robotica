@@ -4,6 +4,17 @@
   "frequencia_hz": 20,
   "timeout_parada_s": 0.5,
   "zona_morta": 0.12,
+  "velocidade_max": {
+    "_comentario": "teto das rodas (fração do PWM máximo, 0..1), aplicado no servidor antes de mandar ao Pi. manual = controle de Xbox; autonomo = máquina de estados e 'Seguir AprilTag' (mais lento para dar tempo de corrigir a direção). linear = frente/trás, angular = giro O giro do autônomo vai até 0,45: girando no lugar, 0,3 não vence o atrito.",
+    "manual": {
+      "linear": 0.5,
+      "angular": 0.5
+    },
+    "autonomo": {
+      "linear": 0.3,
+      "angular": 0.45
+    }
+  },
   "ancora": {
     "_comentario": "cinemática direta: analógico no máximo = quanto a junta gira a partir de onde parou (a medir)",
     "ombro_deg": 45,
@@ -16,18 +27,18 @@
   },
   "base_setas_deg_s": 40,
   "limites": {
-    "_comentario": "ângulos dos próprios servos (0-180); faixa permitida de cada um (a medir; o Arduino também limita)",
+    "_comentario": "ângulos dos próprios servos; faixas PROVISÓRIAS iguais às do firmware (arduino/rover_mega); base e cotovelo ampliados em 10/12/2026. Abrir uma por uma, aqui e lá. Base: 121 é o máximo no sentido anti-horário (seta esquerda); além disso bate na estrutura.",
     "base_deg": [
-      0,
-      180
+      15,
+      121
     ],
     "ombro_deg": [
-      0,
+      120,
       180
     ],
     "cotovelo_deg": [
       0,
-      180
+      90
     ]
   },
   "desenho": {
@@ -37,22 +48,42 @@
     "cotovelo_deg": -90
   },
   "garra_por_segundo": 80,
+  "pa": {
+    "_comentario": "servo da caçamba/pá (canal 0): RB desce, LB sobe, no modo garra. 0 = para cima (posição de transporte, menos atrito), 75 = encostada no chão. Faixa igual à do firmware.",
+    "limites_deg": [
+      0,
+      75
+    ],
+    "deg_s": 40,
+    "inicial_deg": 0
+  },
   "arena_simulada": {
     "_comentario": "só para o mapa da arena da interface (telemetria simulada): linear/angular 1.0 viram estas velocidades",
     "v_max_m_s": 0.3,
     "w_max_rad_s": 1.8
   },
   "juntas_inicial": {
-    "_comentario": "usada só até o Arduino informar onde o braço está (igual ao INICIAL do firmware)",
-    "base_deg": 90,
-    "ombro_deg": 90,
-    "cotovelo_deg": 90
+    "_comentario": "usada só até o Arduino informar onde o braço está",
+    "base_deg": 75,
+    "ombro_deg": 160,
+    "cotovelo_deg": 25
   },
   "recolher": {
-    "_comentario": "posição do botão A, em ângulos de servo (a medir)",
-    "base_deg": 90,
-    "ombro_deg": 90,
-    "cotovelo_deg": 90
+    "_comentario": "posição do botão A, em ângulos de servo (provisória: onde o braço estava em 10/12/2026)",
+    "base_deg": 75,
+    "ombro_deg": 160,
+    "cotovelo_deg": 25
+  },
+  "posicao_manual": {
+    "_comentario": "ao entrar no modo Manual o braço vai devagar até aqui (gravada da posição real em 10/12/2026); deg_s/pct_s = velocidade dessa ida",
+    "base_deg": 45,
+    "ombro_deg": 151,
+    "cotovelo_deg": 36,
+    "garra_pct": 52,
+    "pa_deg": 0,
+    "junta_deg_s": 20,
+    "garra_pct_s": 25,
+    "pa_deg_s": 20
   },
   "ferramentas": [
     "pinca_1",

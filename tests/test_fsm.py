@@ -24,8 +24,9 @@ class Rodada:
 
     def __init__(self, cfg, semente=0, espera_y=1.0, **kw_mundo):
         self.cfg = cfg
-        self.fsm = MaquinaEstados(cfg)
         self.mundo = MundoSimulado(cfg, semente=semente, **kw_mundo)
+        # a FSM começa sabendo a pose verdadeira (no robô real, a do "inicio" do config)
+        self.fsm = MaquinaEstados(cfg, pose_inicial=(self.mundo.x, self.mundo.y, self.mundo.yaw))
         self.espera_y = espera_y
         self.saidas = []
         self.estados = []  # sequência de estados sem repetição
@@ -257,7 +258,7 @@ def test_joystick_ignorado_em_autonomo(cfg):
 
 # ------------------------------------------------------------------------- BUSCA
 def test_busca_da_uma_volta_antes_de_escolher(cfg):
-    r = Rodada(cfg, ruido=False)
+    r = Rodada(cfg, ruido=False, pose=(0.70, 0.20, math.pi / 2))  # longe de canto: volta inteira
     r.rodar(30, ate=lambda s: s.sub == "ESCOLHER_ALVO" or s.estado == NAVEGACAO)
     giro = sum(abs(s.vel[1]) * DT for s in r.saidas if s.estado == BUSCA and s.vel)
     assert giro >= 2 * math.pi - 0.1
@@ -317,3 +318,93 @@ def test_arena_de_mensagem_tolerante():
                           4: {"artefato": "exotico", "status": "unloaded"}}
     b = Arena.de_mensagem({"phase": "PAUSED", "manifest": [{"tag": 5, "artifact": "cilindro", "status": "removed"}]})
     assert not b.rodando and b.manifest[5]["status"] == "removed"
+
+
+# ------------------------------------------------------------------------- arena: canto, pontos de observação
+def test_no_canto_varre_so_o_arco_para_o_centro(cfg):
+    r = Rodada(cfg, ruido=False)  # começa no canto (pose do "inicio")
+    r.rodar(30, ate=lambda s: s.sub != "VARREDURA")  # ESCOLHER_ALVO dura um passo só
+    giro = sum(abs(s.vel[1]) * DT for s in r.saidas if s.sub == "VARREDURA" and s.vel)
+    arco = math.radians(cfg["busca"]["arco_canto_deg"])
+    assert arco <= giro <= 1.6 * arco  # vira até a borda do arco e varre o arco, não 360°
+    assert any("arco do canto" in h[3] for h in r.fsm.historico)
+    # termina olhando para o lado esquerdo do arco, ainda voltado para dentro da arena
+    assert r.mundo.yaw == pytest.approx(math.radians(45) + arco / 2, abs=0.15)
+
+
+def test_longe_do_canto_da_volta_inteira(cfg):
+    fsm = MaquinaEstados(cfg, pose_inicial=(1.0, 1.0, 0.0))
+    assert fsm._plano_varredura() is None
+
+
+def test_nada_visto_do_canto_vai_ao_centro_e_varre_la(cfg):
+    r = Rodada(cfg, layout=((1, "anel_com_base", 1.85, 1.85),), ruido=False)  # longe demais do canto
+    r.mundo.descarga = (5.0, 5.0)
+    r.rodar(60, ate=lambda s: s.estado == NAVEGACAO)
+    assert r.fsm.estado == NAVEGACAO and r.fsm.alvo == 1
+    motivos = [h[3] for h in r.fsm.historico]
+    assert any("ponto de observação (1.00, 1.00)" in m for m in motivos)
+    assert any(m.startswith("chegou ao ponto de observação") for m in motivos)
+    assert r.mundo.derrubados == []
+
+
+def test_reposicionar_desvia_e_nao_empurra_objeto(cfg):
+    # um objeto bem no caminho do canto até o centro, e o alvo atrás dele, fora do alcance do canto
+    layout = ((1, "anel_com_base", 0.62, 0.62), (2, "placa_oval_furada", 1.85, 1.85))
+    r = Rodada(cfg, layout=layout, ruido=False)
+    r.fsm.falhas = {1: cfg["busca"]["max_falhas"]}  # o do meio nunca é alvo: só obstáculo
+    r.mundo.descarga = (5.0, 5.0)
+    r.rodar(60, ate=lambda s: s.estado == NAVEGACAO and r.fsm.alvo == 2)
+    assert r.fsm.alvo == 2
+    assert r.mundo.derrubados == []
+
+
+@pytest.mark.parametrize("escala", [(0.85, 0.8), (1.15, 1.2)])
+def test_rodada_com_erro_de_comando_nao_derruba(cfg, escala):
+    # o robô real anda/gira diferente do comandado: a pose estimada erra, mas as tags corrigem a ida
+    r = Rodada(cfg, semente=1, escala_cmd=escala)
+    r.rodar(240)
+    assert len(r.mundo.descarregados()) >= 4, r.fsm.historico[-10:]
+    assert r.mundo.derrubados == []
+
+
+# ------------------------------------------------------------------------- escolha: caminho bloqueado e classe pelo YOLO
+def test_alvo_com_caminho_bloqueado_perde_para_o_livre(cfg):
+    manifest = {1: {"artefato": "placa_oval_furada", "status": "pending"},  # 8 pontos, à frente
+                2: {"artefato": "placa_oval_furada", "status": "pending"},  # 8 pontos, à esquerda, mais longe
+                3: {"artefato": "anel_com_base", "status": "pending"}}
+    vistas = {1: {"dist_m": 1.0, "x": 1.0, "y": 0.0}, 2: {"dist_m": 1.1, "x": 0.0, "y": 1.1}}
+    pose = (0.0, 0.0, 0.0)
+    assert escolher_alvo(manifest, cfg["pontos"], vistas, set(), cfg, so_vistas=True, pose=pose)[0] == 1
+    vistas[3] = {"dist_m": 0.5, "x": 0.5, "y": 0.05}  # objeto no meio do caminho até a 1
+    assert escolher_alvo(manifest, cfg["pontos"], vistas, {3}, cfg, so_vistas=True, pose=pose)[0] == 2
+
+
+def test_sem_manifest_usa_a_classe_do_yolo(cfg):
+    fsm = MaquinaEstados(cfg, pose_inicial=(1.0, 1.0, 0.0))
+    for _ in range(cfg["yolo"]["n_assoc"]):
+        fsm.passo(Percepcao(tags=[TagVista(1, 0.6, math.radians(-20)), TagVista(2, 0.7, math.radians(15))],
+                            artefatos=[ArtefatoVisto("placa_oval_furada", 0.8, math.radians(14)),
+                                       ArtefatoVisto("anel_com_base", 0.8, math.radians(-19))]),
+                  Arena(), Eventos(), DT)
+    assert fsm.classes_vistas() == {1: "anel_com_base", 2: "placa_oval_furada"}
+    alvo, _ = escolher_alvo({}, cfg["pontos"], {1: {"dist_m": 0.6}, 2: {"dist_m": 0.7}}, set(), cfg,
+                            so_vistas=True, classes=fsm.classes_vistas())
+    assert alvo == 2  # 8 pontos um pouco mais longe vale mais que 3 pontos
+
+
+def test_yolo_ambiguo_nao_vota(cfg):
+    fsm = MaquinaEstados(cfg, pose_inicial=(1.0, 1.0, 0.0))
+    for _ in range(5):  # duas tags no mesmo ângulo: não dá para saber de qual é o objeto
+        fsm.passo(Percepcao(tags=[TagVista(1, 0.5, 0.0), TagVista(2, 0.9, math.radians(2))],
+                            artefatos=[ArtefatoVisto("placa_oval_furada", 0.9, 0.0)]), Arena(), Eventos(), DT)
+    assert fsm.classes_vistas() == {}
+
+
+def test_rodada_sem_manifest(cfg):
+    r = Rodada(cfg, semente=2, com_manifest=False)
+    r.rodar(240)
+    assert len(r.mundo.descarregados()) >= 4, r.fsm.historico[-10:]
+    assert r.mundo.derrubados == []
+    certas = {a.tag: a.classe for a in r.mundo.artefatos}
+    assert all(certas[t] == c for t, c in r.fsm.classes_vistas().items())
