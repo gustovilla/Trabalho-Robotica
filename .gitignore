@@ -52,3 +52,10 @@ contexto/
 # ---------------------------------------------------------------- ferramentas baixadas (arduino-cli etc.)
 ferramentas/
 interface/arena_sempre.log
+
+# ---------------------------------------------------------------- locais da equipe (fora da entrega)
+.claude/
+pendencias.md
+ip raspberry.txt
+config/rede_arena.json
+relatorio_final/

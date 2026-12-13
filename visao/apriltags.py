@@ -1,5 +1,4 @@
-"""AprilTags na câmera do robô (pupil_apriltags, família tag25h9, como no código da aula
-"aula yolo/pupila (1).py"), com as intrínsecas de visao/calibracao_camera.json.
+"""AprilTags na câmera do robô (pupil_apriltags, família tag25h9, como no código da aula), com as intrínsecas de visao/calibracao_camera.json.
 
 DetectorTags.detectar(frame_bgr) devolve [TagVista(id, dist_m, angulo_rad)]:
   - dist_m = |pose_t| (distância da câmera ao centro da tag, como na aula);

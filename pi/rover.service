@@ -1,0 +1,15 @@
+# Copiar para /etc/systemd/system/rover.service e ativar:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now rover
+[Unit]
+Description=RoboCatch: vídeo, comandos e agente MQTT
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=puc
+ExecStart=/bin/bash /home/puc/rover-pi/robo.sh
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

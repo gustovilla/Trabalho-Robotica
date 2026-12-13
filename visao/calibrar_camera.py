@@ -1,6 +1,6 @@
 """Calibração da câmera do robô com as fotos do tabuleiro de xadrez (fotos/calibracao/).
 
-Mesmo método do "aula yolo/calibracamera (1).py" (findChessboardCorners + cornerSubPix + calibrateCamera),
+Mesmo método do código da aula (findChessboardCorners + cornerSubPix + calibrateCamera),
 mas sem janelas, lendo arquivos em caminhos com acento e salvando o resultado em JSON.
 
 As fotos são da resolução cheia do sensor (3280x2464) e enxergam o mesmo campo de visão do vídeo

@@ -43,7 +43,7 @@ ap.add_argument("--mux-buffer", action="store_true",
                 help="deixar o buffer padrão do MPEG-TS do ffmpeg (~0,7 s de muxdelay); só para comparação")
 ap.add_argument("--carimbo", action="store_true",
                 help="diagnóstico: grava a hora do Pi (ms) como faixa de blocos no topo do vídeo, "
-                     "para latencia/medir_atraso_video.py medir o atraso câmera -> interface")
+                     "para medir o atraso câmera -> interface")
 ap.add_argument("--awb", choices=["auto", "incandescent", "tungsten", "fluorescent", "indoor", "daylight", "cloudy"],
                 default="auto", help="modo do balanço de branco automático (no escuro o auto puxa para o roxo)")
 ap.add_argument("--ganhos-cor", default="", metavar="R,B",

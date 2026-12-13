@@ -50,7 +50,7 @@ ap.add_argument("--xadrez", default="5x8", help="cantos internos do tabuleiro de
 ap.add_argument("--foto-remota", action="append", default=[], metavar="ID=URL",
                 help="tirar a foto desse vídeo pela câmera de origem, em resolução máxima "
                      "(ex.: 0=http://192.168.1.159:8090/foto, servido pelo pi/camera_pi.py)")
-ap.add_argument("--yolo", metavar="PESOS", help="reconhecer os artefatos com este modelo (ex.: weights_yolo_s.pt)")
+ap.add_argument("--yolo", metavar="PESOS", help="reconhecer os artefatos com este modelo (ex.: pesos/pesos_picamera_yolo26_s.pt)")
 ap.add_argument("--yolo-video", default="0", help="id do vídeo em que o YOLO roda")
 ap.add_argument("--yolo-conf", type=float, default=0.5, help="confiança mínima das detecções")
 ap.add_argument("--yolo-imgsz", type=int, default=640, help="tamanho de entrada do YOLO (o modelo foi treinado em 640)")
@@ -59,7 +59,7 @@ ap.add_argument("--competicao", metavar="HOST",
 ap.add_argument("--equipe", default="rover01", help="ID da equipe no servidor da competição")
 ap.add_argument("--publicar-video", metavar="ID",
                 help="publicar no servidor da competição (WHIP, rover/<equipe>) o vídeo deste id COM as caixas "
-                     "do YOLO; recodifica no padrão do contrato. Não rode o relay_whip.py junto (mesmo caminho)")
+                     "do YOLO; recodifica no padrão do contrato")
 ap.add_argument("--envio-auto", action="store_true",
                 help="mandar ao juiz sozinho quando a detecção se firmar; sem isso, só pelo botão Enviar "
                      "(em 18/11 o modelo viu 'anel_haste_base' 0,84 numa parede e isso foi ao juiz)")
@@ -234,7 +234,7 @@ class FonteVideo(threading.Thread):
         """Vídeo de rede (UDP/RTSP/HTTP) pelo PyAV, com o decodificador em uma thread só.
 
         O OpenCV decodifica H.264 com várias threads e cada uma segura um quadro: no vídeo do robô
-        isso dava ~490 ms de atraso, contra ~90 ms aqui (medido com latencia/medir_atraso_video.py).
+        isso dava ~490 ms de atraso, contra ~90 ms aqui (medido com o carimbo de hora do camera_pi.py --carimbo).
         """
         import av
 
@@ -561,7 +561,7 @@ class PublicadorVideo(threading.Thread):
     """Publica no servidor da competição o vídeo de uma fonte com as caixas do YOLO desenhadas.
 
     Como as caixas mudam a imagem, o vídeo é recodificado (comunicacao/whip.py, padrão §4.1) em vez de
-    repassado como faz o relay_whip.py. Cada quadro novo da fonte vira um pacote H.264 na hora.
+    simplesmente repassado. Cada quadro novo da fonte vira um pacote H.264 na hora.
     """
 
     def __init__(self, fonte, host, equipe):

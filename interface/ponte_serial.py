@@ -1,6 +1,6 @@
-"""TESTE TEMPORÁRIO: ponte direta entre a interface e o Arduino pela USB do PC (sem Pi, sem MQTT).
+"""Teste de bancada: ponte direta entre a interface e o Arduino pela USB do PC (sem o Raspberry Pi).
 
-Fala com o firmware arduino/motores_encoders_serial (115200 baud, uma linha por comando):
+Fala com o firmware arduino/rover_mega (115200 baud, uma linha por comando), só com os comandos das rodas:
   M <esq> <dir>  potência -255..255      S  para      Z  zera encoders      R <ms>  envia encoders
   resposta dos encoders: E <cont_esq> <cont_dir> <vel_esq> <vel_dir>  (contagens; 720 = 1 volta)
 

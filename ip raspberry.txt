@@ -1,2 +1,0 @@
-ip raspberry: 192.168.1.159
-senha: 1234
