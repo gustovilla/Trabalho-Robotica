@@ -6,8 +6,7 @@
 # O interface/iniciar_arena.py reescreve as linhas GS= e SERVIDOR= sozinho, pela rede.
 GS=192.168.50.142          # IP do PC da ground station (destino do vídeo)
 SERVIDOR=192.168.50.3      # IP do servidor da competição (broker MQTT)
-ID=rover01                 # ID da equipe no contrato
-SENHA=$(cat /home/puc/senha_mqtt.txt)   # senha da equipe no broker (arquivo fora do git)
+ID=rover01                 # ID da equipe no contrato (a senha fica em /home/puc/senha_mqtt.txt)
 
 # cor da câmera: na arena escura o balanço de branco automático deixa a imagem roxa
 #   --ganhos-cor R,B (fixo) | --awb indoor | --saturacao 0 (tons de cinza)
@@ -22,5 +21,5 @@ if ! ss -ltn | grep -q ":8765 "; then
 fi
 trap 'kill $VID 2>/dev/null' EXIT
 
-# agente MQTT do kit da disciplina (rover-pi): publica rover/<ID>/status e mantém a conexão
-/home/puc/rover-pi/venv/bin/python -u /home/puc/rover-pi/rover-pi/robo_agente.py --host $SERVIDOR --id $ID --password "$SENHA"
+# agente MQTT: rover/<ID>/status online/offline (Last Will) no servidor da competição
+/home/puc/comandos/.venv/bin/python -u /home/puc/comandos/agente_mqtt.py --host $SERVIDOR --id $ID

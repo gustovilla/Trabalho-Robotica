@@ -130,7 +130,7 @@ def main():
     r = ssh(pi, f'cd ~/rover-pi && antes=$(grep -E "^(GS|SERVIDOR)=" robo.sh | cut -d" " -f1) && '
                 f'cp -n robo.sh robo.sh.antes_arena && sed -i {troca} robo.sh && bash -n robo.sh && '
                 f'depois=$(grep -E "^(GS|SERVIDOR)=" robo.sh | cut -d" " -f1) && echo $depois && '
-                f'if [ "$antes" != "$depois" ]; then pkill -f "[r]over-pi/robo_agente.py"; echo REINICIADO; fi')
+                f'if [ "$antes" != "$depois" ]; then pkill -f "[a]gente_mqtt.py|[r]obo_agente.py"; echo REINICIADO; fi')
     if r.returncode != 0:
         sys.exit(f"não consegui ajustar o robo.sh no Pi:\n{r.stdout}{r.stderr}")
     print("Pi:", r.stdout.strip().replace("\n", " | "))

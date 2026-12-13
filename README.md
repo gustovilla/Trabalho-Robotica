@@ -64,7 +64,7 @@ flowchart LR
 | Pasta | Conteúdo |
 |---|---|
 | `arduino/rover_mega/` | Firmware do Arduino Mega: motores, encoders, servos e protocolo serial |
-| `pi/` | Programas do Raspberry Pi: câmera (`camera_pi.py`), ponte de comandos (`comandos_pi.py`), gravação do Mega (`gravar_mega.py`), inicialização (`robo.sh`, `rover.service`) |
+| `pi/` | Programas do Raspberry Pi: câmera (`camera_pi.py`), ponte de comandos (`comandos_pi.py`), agente MQTT (`agente_mqtt.py`), gravação do Mega (`gravar_mega.py`), inicialização (`robo.sh`, `rover.service`) |
 | `interface/` | Estação de controle: servidor (`servidor.py`), página web (`web/`), scripts da arena (`iniciar_arena.py`, `arena_sempre.py`, `ir_para_arena.ps1`) e teste de bancada sem o Pi (`ponte_serial.py`) |
 | `visao/` | Detector de AprilTags, calibração da câmera e o resultado dela (`calibracao_camera.json`) |
 | `autonomia/` | Controle autônomo: PID, busca, máquina de estados, escolha de alvo e simulador da arena |
@@ -86,7 +86,7 @@ flowchart LR
 | Bateria | LiPo 3S (11,1 V nominal, 12,6 V carregada) | Alimenta tudo |
 | Distribuição | Placa de distribuição (PCB) com XT60 para a bateria e saídas XT30, chave liga/desliga e fusível de 10 A | Divide a bateria entre os ramais |
 | Regulador do Raspberry Pi | [Mini-560 step-down 5 V](https://www.robocore.net/regulador-de-tensao/conversor-dc-dc-step-down-mini-560-5v) | 5 V fixos, saída soldada num conector **micro-USB** que entra no Pi |
-| Regulador dos servos | [XL6019 buck-boost (step-up/down) ajustável](https://www.casadarobotica.com/fontes-e-conversores/conversores-dc-dc/conversor-dc-dc-buck-boost-step-up-e-down-xl6019) | Tensão dos servos, ligada no borne V+ da PCA9685 |
+| Regulador dos servos | [XL6019 buck-boost (step-up/down) ajustável](https://www.casadarobotica.com/fontes-e-conversores/conversores-dc-dc/conversor-dc-dc-buck-boost-step-up-e-down-xl6019), regulado em **5 V** | Alimenta os servos pelo borne V+ da PCA9685 |
 | Computador de bordo | Raspberry Pi 3 Model B | Vídeo, ponte de comandos, agente MQTT |
 | Câmera | Raspberry Pi Camera v2 (Sony IMX219), cabo CSI | Câmera frontal |
 | Microcontrolador | Arduino Mega 2560 | Motores, encoders e servos |
@@ -106,7 +106,7 @@ flowchart LR
         CH["Chave"] --> FUS["Fusível 10 A"] --> OUT["Saídas XT30"]
     end
     OUT -- XT30 --> MINI["Mini-560<br/>5 V"]
-    OUT -- XT30 --> XL["XL6019<br/>(ajustável)"]
+    OUT -- XT30 --> XL["XL6019<br/>5 V"]
     OUT -- XT30 --> HB["Ponte H L298N<br/>(tensão da bateria)"]
     MINI -- "micro-USB soldado" --> RPI["Raspberry Pi 3B"]
     RPI -- "USB (alimenta e comunica)" --> MEGA["Arduino Mega"]
@@ -123,7 +123,7 @@ O caminho da energia é este:
 4. Cada saída XT30 alimenta um ramal:
    - a **ponte H**, ligada direto na tensão da bateria;
    - o **Mini-560**, que gera 5 V para o Raspberry Pi pelo micro-USB soldado;
-   - o **XL6019**, que gera a tensão dos servos. Regule a saída **antes** de ligar a PCA9685: o MG996R trabalha de 4,8 V a 7,2 V.
+   - o **XL6019**, regulado em **5 V**, que alimenta os servos. Ajuste o trimpot e meça a saída com multímetro **antes** de ligar a PCA9685.
 
 Os servos **não** são alimentados pelo 5 V do Arduino. Do Arduino, a PCA9685 só recebe a lógica (VCC); a potência dos servos vem do XL6019, pelo borne V+. Todos os GNDs são comuns.
 
@@ -191,7 +191,7 @@ O encoder dá **720 contagens por volta** da roda, valor medido pela equipe.
 | SCL | D21 (SCL) |
 | VCC | 5V |
 | GND | GND |
-| V+ (borne) | Saída do XL6019 |
+| V+ (borne) | Saída do XL6019 (5 V) |
 
 **Canais da PCA9685**
 
@@ -336,21 +336,21 @@ A serial roda a 115200 baud, com uma linha de texto por comando. Dá para testar
 |---|---|
 | `pi/camera_pi.py` | `/home/puc/camera/camera_pi.py` |
 | `pi/comandos_pi.py` | `/home/puc/comandos/comandos_pi.py` |
+| `pi/agente_mqtt.py` | `/home/puc/comandos/agente_mqtt.py` |
+| `comunicacao/competicao_mqtt.py` | `/home/puc/comandos/competicao_mqtt.py` |
 | `pi/gravar_mega.py` | `/home/puc/comandos/gravar_mega.py` |
 | `pi/robo.sh` | `/home/puc/rover-pi/robo.sh` |
 | `pi/rover.service` | `/etc/systemd/system/rover.service` |
 
-**2. Crie o ambiente da ponte de comandos:**
+**2. Crie o ambiente da ponte de comandos e do agente MQTT:**
 
 ```bash
 cd ~/comandos
 python3 -m venv .venv
-.venv/bin/pip install pyserial websockets
+.venv/bin/pip install pyserial websockets paho-mqtt
 ```
 
-**3. Prepare o agente MQTT.** O agente vem do kit `rover-pi` da disciplina e fica em `~/rover-pi/rover-pi/robo_agente.py`, com o ambiente em `~/rover-pi/venv`.
-
-A senha da equipe no broker fica em `/home/puc/senha_mqtt.txt`. **Não versione esse arquivo.**
+**3. Senha do MQTT.** Grave a senha da equipe no broker da competição em `/home/puc/senha_mqtt.txt`. O agente lê a senha desse arquivo. **Não versione esse arquivo.**
 
 **4. Ative a inicialização automática:**
 
@@ -363,7 +363,7 @@ A partir daí, ao ligar, o Pi sobe sozinho três programas:
 
 - **câmera** (`camera_pi.py`): vídeo H.264 de 640×480 a 20 quadros/s e 400 kbit/s, por UDP para o PC na porta 5000. Também serve fotos em resolução cheia (3280×2464) por HTTP, na porta 8090;
 - **ponte de comandos** (`comandos_pi.py`): recebe o WebSocket do PC na porta 8765 e escreve na serial do Mega. Se ficar 1 s sem comando, manda `S`;
-- **agente MQTT**: publica `rover/rover01/status` (`online`/`offline`) no servidor da competição.
+- **agente MQTT** (`agente_mqtt.py`): publica `rover/rover01/status = online` no servidor da competição e deixa `offline` como *Last Will*. Se o Pi desligar ou cair da rede, o próprio broker avisa que o robô saiu.
 
 **5. Configure o Wi-Fi da arena.** O Pi 3 só enxerga redes de 2,4 GHz. Cadastre a rede, dê prioridade a ela e desligue a economia de energia do Wi-Fi, que fazia o vídeo travar:
 
