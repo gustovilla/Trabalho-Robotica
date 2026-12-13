@@ -222,6 +222,22 @@ Essas faixas estão no firmware (`arduino/rover_mega/rover_mega.ino`) e em `conf
 
 Todas as peças impressas estão em **`mecanica/stl/`**. A base do robô, o chassi com as rodas motrizes, foi **fornecida pelo professor**. Sobre ela, a equipe montou o resto.
 
+| Arquivo | Peça | Dimensões (mm) | Quantidade |
+|---|---|---|---|
+| `Base.stl` | Plataforma de base do corpo | 188 × 160 × 36 | 1 |
+| `Andar.stl` | Andar do corpo (eletrônica e bateria) | 115 × 160 × 30 | conforme os andares |
+| `Perna.stl` | Barra vertical entre andares | 10 × 10 × 30 | 8 |
+| `Conector de Andares.stl` | Conector das pernas | 15 × 5 × 3 | ~24 |
+| `Haste 1.stl` | Primeiro elo do braço (ombro → cotovelo) | 210 × 12 × 51 | 1 |
+| `Haste 2.stl` | Antebraço (cotovelo → garra) | 182 × 12 × 49 | 1 |
+| `Conector Pinça.stl` | Encaixe da garra na ponta do antebraço | 43 × 17 × 40 | 1 |
+| `Servo gripper parts.stl` | Garra com o servo MG90S | 100 × 25 × 50 | 1 |
+| `Caçamba.stl` | Caçamba frontal | 44 × 46 × 105 | 1 |
+| `Suporte Servo Caçamba.stl` | Suporte do servo da caçamba | 16 × 12 × 50 | 1 |
+| `Suporte Camera.stl` | Suporte da Pi Camera v2 | 16 × 43 × 19 | 1 |
+
+Os arquivos estão em metros; ao abrir no fatiador, converta para milímetros (escala ×1000), se ele não fizer isso sozinho.
+
 ### 4.1 Corpo: três andares
 
 A parte de trás do robô é um "prédio" de **três andares impressos**. Eles são ligados por barras verticais, as **pernas**, encaixadas com **conectores** também impressos.
@@ -237,7 +253,7 @@ No total são **3 andares, 8 pernas e cerca de 24 conectores**. Alguns andares t
 ### 4.2 Locomoção
 
 - **2 motores LEGO NXT**, um de cada lado, com **pneus LEGO**. A tração é diferencial: o robô vira mudando a velocidade de um lado em relação ao outro.
-- Uma **roda boba esférica** (rodízio de esfera) serve de terceiro apoio, como num triciclo. O suporte dela está entre os STL.
+- Uma **roda boba esférica** (rodízio de esfera) serve de terceiro apoio, como num triciclo.
 
 ### 4.3 Braço
 
